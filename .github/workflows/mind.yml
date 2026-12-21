@@ -45,7 +45,7 @@ jobs:
           else
             uv run python -m flint.hosted.cut cut
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: mind-cut
