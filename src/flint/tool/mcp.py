@@ -42,7 +42,7 @@ TOOLS = [
                           "shell command, which runs on this machine. Ask the user; never invent one "
                           "that deletes data."},
                 "spec": {"type": "string", "description": "The OpenAPI document (JSON file), if "
-                         "Flint can't find it at the address."},
+                         "FlintAM can't find it at the address."},
                 "name": {"type": "string", "description": "The service's name."},
                 "token_env": {"type": "string", "description": "The environment variable that holds "
                               "an API token."},
@@ -61,7 +61,7 @@ TOOLS = [
     },
     {
         "name": "rules",
-        "description": ("Read the rules Flint learned for a service (behaviour.flint): what each "
+        "description": ("Read the rules FlintAM learned for a service (behaviour.flint): what each "
                         "call answers and what it changes, and the surprises. Read this before "
                         "writing code that calls the service."),
         "inputSchema": {"type": "object", "properties": {"folder": _FOLDER}},

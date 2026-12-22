@@ -35,7 +35,7 @@ def check_host(url: str, allowed: set[str] = frozenset()) -> None:
     if is_sandbox_host(host) or host in {h.lower() for h in allowed}:
         return
     raise SandboxError(
-        f"{host} is not a local or staging host, so Flint will not experiment on it. "
+        f"{host} is not a local or staging host, so FlintAM will not experiment on it. "
         f"To do it anyway, name it on the command line with --allow-host {host}.")
 
 

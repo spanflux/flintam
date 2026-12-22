@@ -63,7 +63,7 @@ def _header(result: LearnResult, source: str, seed: int, date: str | None) -> li
     stats = f"seed {seed}, {result.calls} calls in {len(result.tries)} tries"
     if date:
         stats += f", {date}"
-    lines = [f"behaviour.flint: learned by Flint {flint_version()} from {source}",
+    lines = [f"behaviour.flint: learned by FlintAM {flint_version()} from {source}",
              f"{stats}. Rerun: flint learn --seed {seed}"]
     if result.budget_spent:
         lines.append("the call budget ran out before learning finished")

@@ -65,10 +65,10 @@ def confirm_hosts(hosts: list[str] | None) -> set[str]:
         raise Stopped(f"--allow-host needs a person at the terminal; {', '.join(hosts)} "
                       f"can't be confirmed through a pipe or in CI")
     for host in hosts or []:
-        print(f"Warning: --allow-host {host} lets Flint make real calls to {host}, which is not "
+        print(f"Warning: --allow-host {host} lets FlintAM make real calls to {host}, which is not "
               f"a local or staging host. Its calls can change the data there.")
         try:
-            answer = input(f"Type yes to let Flint experiment on {host}: ")
+            answer = input(f"Type yes to let FlintAM experiment on {host}: ")
         except EOFError:
             answer = ""
         if answer.strip() != "yes":
@@ -116,7 +116,7 @@ def _memory_of(config: ServiceConfig, schema: Schema) -> Memory | None:
         return None
     memory = read_memory(path)
     if memory.fingerprint is None:
-        print(f"{EVIDENCE_NAME} was written before Flint kept memory; starting fresh.")
+        print(f"{EVIDENCE_NAME} was written before FlintAM kept memory; starting fresh.")
         return None
     if memory.fingerprint != fingerprint(schema):
         print(f"The schema changed since {EVIDENCE_NAME} was written; starting fresh.")
@@ -555,9 +555,9 @@ def cmd_init_codex(args) -> int:
     folder = Path(args.folder)
     if not folder.is_dir():
         raise ValueError(f"{folder} is not a folder")
-    print(f"Wrote Flint guidance to {init_codex(folder)}.")
+    print(f"Wrote FlintAM guidance to {init_codex(folder)}.")
     from flint.tool.agents import init_codex_mcp
-    print(f"Added Flint's MCP server to {init_codex_mcp(folder)}. Codex reads it once you let Codex "
+    print(f"Added FlintAM's MCP server to {init_codex_mcp(folder)}. Codex reads it once you let Codex "
           f"use this project's settings; `flint` must be on the PATH.")
     return 0
 

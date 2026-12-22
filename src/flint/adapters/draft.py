@@ -243,7 +243,7 @@ def draft_config(openapi: dict, name: str) -> tuple[str, str]:
     calls = [c for c in calls if c[1] != "DELETE"]
     for cname, path in left_out:
         pattern = "/".join("*" if re.fullmatch(r"\{.+\}", s) else s for s in path.split("/"))
-        toml += [f"# {cname} (DELETE {path}) is left out: Flint never deletes unless allowed. To try it,",
+        toml += [f"# {cname} (DELETE {path}) is left out: FlintAM never deletes unless allowed. To try it,",
                  f"# add the call here and to schema.flint, and \"DELETE {pattern}\" to allow.", ""]
     items = openapi.get("paths", {})
     for cname, method, path, op, first, segs in calls:

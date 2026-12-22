@@ -527,13 +527,13 @@ class _Mind:
             if n in broke and ok:  # the expect it broke holds now
                 name = broke[n]
                 self.changed.add(name)
-                self.say(f"{name} no longer breaks the expect Flint remembered.")
+                self.say(f"{name} no longer breaks the expect FlintAM remembered.")
                 continue
             if not ok:
                 name = tr.calls[-1].name
                 self.changed.add(name)
                 self.cut |= {k for k in range(self.recalled) if self.transitions[k].call.name == name}
-                self.say(f"{name} no longer does what Flint remembered; relearning it.")
+                self.say(f"{name} no longer does what FlintAM remembered; relearning it.")
                 self.relearn(name)
         self.check_calls = self.io.used
         self.say(f"Checked {self.checked} remembered tries in {self.io.used} calls"

@@ -93,7 +93,7 @@ def svg(lines: list[str]) -> str:
     dots = "".join(f'<circle cx="{PAD + 6 + 18 * k}" cy="{PAD + 4}" r="5.5" fill="{c}"/>'
                    for k, c in enumerate(("#ff5f57", "#febc2e", "#28c840")))
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-            f'viewBox="0 0 {width} {height}" role="img" aria-label="flint demo: Flint learns a sample '
+            f'viewBox="0 0 {width} {height}" role="img" aria-label="flint demo: FlintAM learns a sample '
             f'orders API, imagines a rule change, and shows a game it invented">\n'
             f'<style>{"".join(css)}</style>\n'
             f'<rect width="100%" height="100%" rx="12" fill="{DEEP}"/>\n{dots}\n' + "\n".join(body) + "\n</svg>\n")

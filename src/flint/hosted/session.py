@@ -38,7 +38,7 @@ def verify(hosted: Hosted, email: str, code: str) -> dict:
         q = urllib.parse.parse_qs(urllib.parse.urlparse(code).query)
         token, kind = q.get("token", [""])[0], q.get("type", ["magiclink"])[0]
         if not token or kind not in ("magiclink", "signup", "email", "invite"):
-            raise HostedError("that link isn't a Flint sign-in link")
+            raise HostedError("that link isn't a FlintAM sign-in link")
         body = {"type": kind, "token_hash": token}
     else:
         body = {"type": "email", "email": email, "token": code}

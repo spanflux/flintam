@@ -8,9 +8,9 @@ BEGIN = "<!-- flint -->"
 END = "<!-- /flint -->"
 
 GUIDANCE = """\
-## Flint
+## FlintAM
 
-Flint tries a service in a sandbox, learns its rules, and writes them to `behaviour.flint`.
+FlintAM tries a service in a sandbox, learns its rules, and writes them to `behaviour.flint`.
 Every rule comes with the experiments behind it.
 
 - Before you write code that calls a service, check for a `behaviour.flint` next to its
@@ -23,12 +23,12 @@ Every rule comes with the experiments behind it.
 - Before you change a rule of the service, run `flint what-if` with the change. It makes no calls.
   Write the change in the rule language, not in words, for example `flint what-if "cancel: case o.status = shipped -> 200, o.status = cancelled"`.
   To change an existing case, give the same tests it has; a case with new tests is added
-  before the others, and Flint says so.
+  before the others, and FlintAM says so.
 - In CI, or after the service changed, run `flint diff`.
-- Show the user the surprises Flint reports.
+- Show the user the surprises FlintAM reports.
 - Never run `flint learn` against a host the user has not named.
 - Never pass `--allow-host` on your own. Only the user decides that.
-- Flint remembers what it learned in `.flint/` and checks it first on the next `flint learn`.
+- FlintAM remembers what it learned in `.flint/` and checks it first on the next `flint learn`.
   Use `--fresh` only when the user asks to start over.
 - If the user signed in with `flint login`, `flint learn` also loads and saves that memory on
   the FlintAM mind; `--local` keeps a run off it.
@@ -84,7 +84,7 @@ def init_codex(folder: Path) -> Path:
         start = text.find(BEGIN)
         stop = text.find(END, start + 1) if start >= 0 else -1
         if start < 0 or stop < 0:
-            raise ValueError(f"{path} has a Flint marker without its pair; fix or remove "
+            raise ValueError(f"{path} has a FlintAM marker without its pair; fix or remove "
                              f"the {BEGIN} and {END} lines, then run this again")
         stop += len(END)
         new = text[:start] + block.rstrip("\n") + text[stop:]

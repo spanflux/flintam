@@ -32,7 +32,7 @@ SPEC_PATHS = (
 )
 
 RESET_HELP = (
-    "Flint needs a way to put the service back to its start between tries. Pass one with "
+    "FlintAM needs a way to put the service back to its start between tries. Pass one with "
     "--reset, either a command, such as --reset \"docker compose down -v && docker compose up -d\" "
     "(this deletes the containers' data, so use it only on a test copy), or a call the service "
     "offers, such as --reset \"POST /__reset\".")
@@ -220,8 +220,8 @@ def prepare(args) -> Path:
     write_start(folder, doc, name, base, args.reset, args.token_env, args.auth_scheme)
     calls = len(load_config(folder).calls)
     print(f"Found the OpenAPI document at {source}: {len(doc.get('paths', {}))} paths, "
-          f"{calls} calls Flint can make.")
-    print(f"Wrote {folder.name}/flint.toml and schema.flint; edit them to change what Flint tries. "
+          f"{calls} calls FlintAM can make.")
+    print(f"Wrote {folder.name}/flint.toml and schema.flint; edit them to change what FlintAM tries. "
           f"Learning {name} now.")
     _public_rules(folder, doc, args)
     print()

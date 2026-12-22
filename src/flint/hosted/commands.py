@@ -31,7 +31,7 @@ def cmd_login(args) -> int:
     code = getpass.getpass("The code from the email, or its sign-in link (copy it, don't click it): ").strip()
     s = session.verify(h, email, code)
     session.save(s)
-    print("Signed in to FlintAM Cloud. Flint keeps this system's memory there from now on.")
+    print("Signed in to FlintAM Cloud. It keeps this system's memory from now on.")
     return 0
 
 

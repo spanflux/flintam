@@ -51,7 +51,7 @@ class Remote:
         if type(r.get("version")) is not int or not isinstance(r.get("rules"), str) \
                 or not isinstance(r.get("episodes"), list) \
                 or not all(isinstance(e, dict) for e in r["episodes"]):
-            raise HostedError("the hosted memory is not in Flint's format")
+            raise HostedError("the hosted memory is not in FlintAM's format")
         return Copy(r["version"], r["rules"], r["episodes"])
 
     def remember(self, rules: str, episodes: list) -> int:
@@ -130,12 +130,12 @@ def pull(remote: Remote, folder: Path, evidence: str, rules: str) -> str:
         read_memory(staged)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):
         staged.unlink()
-        raise HostedError("the hosted memory is not in Flint's format") from None
+        raise HostedError("the hosted memory is not in FlintAM's format") from None
     try:
         parse(copy.rules)
     except Exception:  # whatever the parser raises on text it can't read
         staged.unlink()
-        raise HostedError("the hosted rules file is not in Flint's format") from None
+        raise HostedError("the hosted rules file is not in FlintAM's format") from None
     os.replace(staged, folder / evidence)
     (folder / rules).write_text(copy.rules)
     _mark(folder, copy.version, _digest(folder, evidence, rules))

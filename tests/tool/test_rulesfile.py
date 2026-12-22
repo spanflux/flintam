@@ -64,7 +64,7 @@ def test_every_case_has_evidence_note(shop, tmp_path):
 def test_header_and_wording(shop, tmp_path):
     _, result = shop
     text = write(result, tmp_path).read_text()
-    assert text.startswith("-- behaviour.flint: learned by Flint ")
+    assert text.startswith("-- behaviour.flint: learned by FlintAM ")
     assert "from memory (shop)" in text
     assert "Rerun: flint learn --seed 0" in text
     assert f"{result.calls} calls in {len(result.tries)} tries" in text

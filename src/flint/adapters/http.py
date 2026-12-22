@@ -93,7 +93,7 @@ def check_allowed(config: ServiceConfig) -> None:
             if not allowed_call(method, PLACEHOLDER.sub("1", path), config.allow):
                 outside.append(f"record {rtype} {what} ({text})")
     if outside:
-        raise ConfigError("not in the allow list of flint.toml, so Flint can't make them: "
+        raise ConfigError("not in the allow list of flint.toml, so FlintAM can't make them: "
                           + "; ".join(outside) + ". Add allow patterns for them, or leave them out.")
 
 
@@ -126,7 +126,7 @@ class HttpAdapter:
         check_host(config.base, set(allow_hosts))
         if not config.reset.strip() or config.reset.strip() == "cmd:":
             raise ConfigError(
-                "flint.toml has no reset: Flint needs a way to put the service back to its start "
+                "flint.toml has no reset: FlintAM needs a way to put the service back to its start "
                 "(reset = \"POST /__reset\" or reset = \"cmd: ...\")")
         if not config.reset.startswith("cmd:"):
             split_request(config.reset, "reset")

@@ -89,7 +89,7 @@ def run_demo(out: Path) -> int:
     crashes = [s for s in result.surprises if surprise_line(s).startswith("crash")]
     broken = [s for s in result.surprises if surprise_line(s).startswith("broken")]
     _section(1, "Learn. A sample orders API runs on localhost, with six planted bugs.", [
-        "Flint has never seen it. It tries calls, watches what changes, and keeps",
+        "FlintAM has never seen it. It tries calls, watches what changes, and keeps",
         "the rules that explain everything it saw.",
         f"Learned {cases} cases for {len(result.world.calls)} calls from {result.calls} calls "
         f"in {len(result.tries)} tries ({took:.1f} s).",
@@ -108,7 +108,7 @@ def run_demo(out: Path) -> int:
     found = [l.strip() for l in said.getvalue().splitlines()[1:] if l.strip()
              and not l.strip().startswith("e.g.")]
     _section(2, "Imagine. What if only paid orders could ship?", [
-        "Flint plays the changed rule forward in its model. No call reaches the shop.",
+        "FlintAM plays the changed rule forward in its model. No call reaches the shop.",
         *("  " + l for l in found),
     ])
 
@@ -117,7 +117,7 @@ def run_demo(out: Path) -> int:
     game = (data / "keys-s0.flint").read_text()
     best = report["best"]
     _section(3, "Invent. The same mind, on a grid game.", [
-        f'Flint learned "keys" in 3 tries, then tried all {report["tried"]} one-rule changes to',
+        f'FlintAM learned "keys" in 3 tries, then tried all {report["tried"]} one-rule changes to',
         "its own model and kept one that makes a new game:",
         f'  before  {best["change"]["before"]}   a key opens a door',
         f'  after   {best["change"]["after"]}   a key breaks a wall',

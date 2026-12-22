@@ -425,23 +425,23 @@ def _cmd_invent(args) -> int:
 
     if not isinstance(load_game(args.game), RuleGame):
         print(f"{args.game} is a hidden-code game: its rules can't be written in the rule "
-              "language, so Flint can't rewrite them")
+              "language, so FlintAM can't rewrite them")
         return 1
-    print(f"Flint plays {args.game} (seed {args.seed}) to learn its rules...", flush=True)
+    print(f"FlintAM plays {args.game} (seed {args.seed}) to learn its rules...", flush=True)
     agent = FlintAgent(None, args.seed)
     result = runner.run_game(agent, args.game, args.seed)
     lost = [i for i, lv in enumerate(result.levels, 1) if not lv.won]
     if lost:
-        print(f"Flint didn't win level {lost[0]} of {args.game}, so it has nothing solid to rewrite")
+        print(f"FlintAM didn't win level {lost[0]} of {args.game}, so it has nothing solid to rewrite")
         return 1
     world = learned_world(agent)
     if world is None:
-        print(f"Flint found no win condition for {args.game}, so it has nothing solid to rewrite")
+        print(f"FlintAM found no win condition for {args.game}, so it has nothing solid to rewrite")
         return 1
     failed = self_check(world)
     if failed:
         names = ", ".join(str(i + 1) for i in failed)
-        print(f"Flint's own model of {args.game} can't win level {names}, so it has nothing "
+        print(f"FlintAM's own model of {args.game} can't win level {names}, so it has nothing "
               "solid to rewrite")
         return 1
     print(f"learned {len(agent.rules)} rules in {result.tries} tries; inventing "
@@ -520,7 +520,7 @@ def _service_options(p, config: bool = False, budget: bool = True) -> None:
         p.add_argument("--max-calls", type=int, default=MAX_CALLS,
                        help="service: the call budget, calls plus reads")
     p.add_argument("--allow-host", action="append", metavar="HOST",
-                   help="service: let Flint experiment on a host that is not local or staging "
+                   help="service: let FlintAM experiment on a host that is not local or staging "
                         "(asks for a typed yes)")
 
 
@@ -578,7 +578,7 @@ def _tool_parsers(sub) -> None:
                    help="also append the result as Markdown, e.g. $GITHUB_STEP_SUMMARY")
     _service_options(p, config=True)
     p.set_defaults(run=tool.cmd_diff)
-    p = sub.add_parser("mcp", help="serve Flint's tools to a coding agent over MCP (stdio)")
+    p = sub.add_parser("mcp", help="serve FlintAM's tools to a coding agent over MCP (stdio)")
     from flint.tool.mcp import cmd_mcp
     p.set_defaults(run=cmd_mcp)
     p = sub.add_parser("demo", help="learn a sample API, imagine a change, show an invented game")
@@ -590,7 +590,7 @@ def _tool_parsers(sub) -> None:
     q.add_argument("openapi", help="the OpenAPI document (JSON)")
     q.add_argument("--name", required=True, help="the service's name, used in the rules file and memory")
     q.set_defaults(run=tool.cmd_init_service)
-    q = kinds.add_parser("codex", help="add Flint guidance to AGENTS.md in a folder, for Codex")
+    q = kinds.add_parser("codex", help="add FlintAM guidance to AGENTS.md in a folder, for Codex")
     q.add_argument("folder", nargs="?", default=".", help="default: this folder")
     q.set_defaults(run=tool.cmd_init_codex)
 
@@ -625,7 +625,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--actions", type=int, default=1000, help="actions to take (default 1000)")
     p.add_argument("--seed", type=int, default=0, help="the same seed repeats a run exactly (default 0)")
     p.set_defaults(run=_cmd_random)
-    p = sub.add_parser("learn", help="watch Flint learn a game, or a service (its address, a "
+    p = sub.add_parser("learn", help="watch FlintAM learn a game, or a service (its address, a "
                                      "flint.toml or its folder), and print its rules")
     p.add_argument("game", help="a game; a service's address, such as http://localhost:3000; "
                                 "or a flint.toml or a folder holding one")
@@ -635,7 +635,7 @@ def main(argv: list[str] | None = None) -> int:
     _service_options(p)
     p.add_argument("--date", action="store_true", help="service: write today's date in the rules file")
     p.add_argument("--fresh", action="store_true",
-                   help="service: start from nothing, ignoring what Flint remembers of it")
+                   help="service: start from nothing, ignoring what FlintAM remembers of it")
     p.add_argument("--local", action="store_true",
                    help="service: keep memory on this machine for this run, even when signed in")
     p.add_argument("--private", action="store_true",
@@ -644,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
                                   "(default: the one pinned in flint.toml, else the latest)")
     p.add_argument("--reset", help="address: how to put the service back to its start between "
                                    "tries, a command or \"POST /path\"")
-    p.add_argument("--spec", help="address: the OpenAPI document (JSON), if Flint can't find it")
+    p.add_argument("--spec", help="address: the OpenAPI document (JSON), if FlintAM can't find it")
     p.add_argument("--name", help="address: the service's name (default: from its OpenAPI title)")
     p.add_argument("--token-env", help="address: the environment variable holding an API token")
     p.add_argument("--auth-scheme", default="Bearer",
@@ -662,7 +662,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--agents", help="games: default flint,explorer,random; --software: flint, "
                                     "fuzzer, agent (default flint,fuzzer; agent is paid)")
     p.add_argument("--questions", action="store_true",
-                   help="the question test: Flint learns each sample service, then predicts what "
+                   help="the question test: FlintAM learns each sample service, then predicts what "
                         "its calls do (free)")
     p.add_argument("--experience", action="store_true",
                    help="leave one sample service out: does a library of rule shapes from the "
@@ -678,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="--software: calls per run, reads included")
     p.add_argument("--seeds", type=int, default=None,
                    help="games: default 5; --questions: default 3")
-    p.add_argument("--settings", default="library,blank", help="Flint's settings")
+    p.add_argument("--settings", default="library,blank", help="FlintAM's settings")
     p.add_argument("--games", default="test",
                    help="game sets (test, outside, transfer) and game names, comma-separated")
     p.add_argument("--model", default="claude-sonnet-5-5",
@@ -697,7 +697,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--jobs", type=int, default=5,
                    help="language-model games played at the same time")
     p.set_defaults(run=_cmd_bench)
-    p = sub.add_parser("invent", help="Flint learns a game, then invents a new one by "
+    p = sub.add_parser("invent", help="FlintAM learns a game, then invents a new one by "
                                       "rewriting one rule")
     p.add_argument("game", help="a game from flint list")
     p.add_argument("--seed", type=int, default=0, help="the same seed repeats a run exactly (default 0)")

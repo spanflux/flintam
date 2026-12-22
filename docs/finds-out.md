@@ -183,7 +183,7 @@ In GitHub Actions, the FlintAM diff action does this on every pull request. It s
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: spanflux/flintam@v0.1.3
+- uses: spanflux/flintam@v0.1.4
   with:
     start: python app.py --port 8000
     ready-url: http://127.0.0.1:8000/users
@@ -219,8 +219,8 @@ flint learn http://localhost:8000 --spec src/flint/bench/services/shop/openapi.j
 ```
 
 ```
-Found the OpenAPI document at src/flint/bench/services/shop/openapi.json: 15 paths, 8 calls Flint can make.
-Wrote flint-shop/flint.toml and schema.flint; edit them to change what Flint tries. Learning shop now.
+Found the OpenAPI document at src/flint/bench/services/shop/openapi.json: 15 paths, 8 calls FlintAM can make.
+Wrote flint-shop/flint.toml and schema.flint; edit them to change what FlintAM tries. Learning shop now.
 ...
 Learned 24 cases for 8 calls from 921 calls in 189 tries.
 ```

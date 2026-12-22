@@ -1,4 +1,4 @@
--- The shop's records and calls. Flint learns the cases; the expect lines say what should always hold.
+-- The shop's records and calls. FlintAM learns the cases; the expect lines say what should always hold.
 world shop
 
 record user

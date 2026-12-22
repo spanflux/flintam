@@ -22,7 +22,7 @@ from flint.bench.software.findings import Finding, Judge
 from flint.bench.software.services import bugs, label, true_world
 
 TYPES = ("crash", "exception", "invariant")
-NAMES = {"flint": "Flint", "fuzzer": "Schemathesis", "agent": "Coding agent"}
+NAMES = {"flint": "FlintAM", "fuzzer": "Schemathesis", "agent": "Coding agent"}
 MATCH_STATES = 400  # states the true and learned rules are compared on
 MATCH_BINDINGS = 40  # argument choices per call and state
 
@@ -106,7 +106,7 @@ def _stop_rule(results: list[RunResult], kinds: dict[str, dict[str, str]]) -> st
                  if kinds[r.service].get(b) == "crash"]
         per[agent] = (runs, calls)
     if not per["flint"][0]:
-        return head + "needs Flint runs."
+        return head + "needs FlintAM runs."
     if not per["fuzzer"][0]:
         return head + "needs Schemathesis runs to compare with."
     (f_runs, f_calls), (s_runs, s_calls) = per["flint"], per["fuzzer"]
@@ -114,11 +114,11 @@ def _stop_rule(results: list[RunResult], kinds: dict[str, dict[str, str]]) -> st
     if incomplete:
         return head + f"can't be judged: {incomplete} runs incomplete."
     if {(r.service, r.seed) for r in f_runs} != {(r.service, r.seed) for r in s_runs}:
-        return head + "Flint and Schemathesis ran on different services or seeds, so it can't be judged."
+        return head + "FlintAM and Schemathesis ran on different services or seeds, so it can't be judged."
     fewer = bool(f_calls) and (not s_calls or statistics.median(f_calls) < statistics.median(s_calls))
     as_many = len(f_calls) >= len(s_calls)
     verdict = "met" if fewer and as_many else "not met"
-    return (head + f"Flint found {len(f_calls)} in a median of {_median(f_calls)} calls; "
+    return (head + f"FlintAM found {len(f_calls)} in a median of {_median(f_calls)} calls; "
             f"Schemathesis found {len(s_calls)} in a median of {_median(s_calls)} calls: {verdict}.")
 
 
@@ -150,7 +150,7 @@ def score(results: list[RunResult], repeats: dict[str, bool] | None = None) -> T
                 lines.append(f"{label(service):10} {kind:10} {NAMES[agent]:13} "
                              f"{len(calls):>3}/{len(ids) * len(runs):<3} {_median(calls):>13}  "
                              + "; ".join(notes))
-    lines += ["", "Flint, per service and seed: bugs found, rules matched, rules file"]
+    lines += ["", "FlintAM, per service and seed: bugs found, rules matched, rules file"]
     for service in services:
         runs = sorted((r for r in results if r.service == service and r.agent == "flint"),
                       key=lambda r: r.seed)

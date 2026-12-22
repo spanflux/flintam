@@ -66,7 +66,7 @@ def _shape_ok(s) -> bool:
 
 def library(snapshot: dict) -> Counter:
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("library", []), list):
-        raise HostedError("the mind version is not in Flint's format")
+        raise HostedError("the mind version is not in FlintAM's format")
     lib: Counter = Counter()
     for item in snapshot.get("library", []):
         # one bad item is skipped, so it can't spoil the whole mind version
@@ -160,7 +160,7 @@ def public_system(hosted: Hosted, digest: str) -> dict | None:
         return None
     r = rows[0]
     if not isinstance(r.get("rules"), str) or not isinstance(r.get("name"), str):
-        raise HostedError("the mind's public system is not in Flint's format")
+        raise HostedError("the mind's public system is not in FlintAM's format")
     return r
 
 
