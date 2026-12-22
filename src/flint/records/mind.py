@@ -651,10 +651,12 @@ class _Mind:
         made once more before it counts."""
         dom = domain(self.schema, self.transitions, self.world, start=self.start)
         pairs = candidates(self.world, self.start, dom)
-        if pairs:
-            self.say("Making pairs of steps in both orders with part of the budget left.")
         whole = self._by_try()  # from memory too; without the calls set aside as changed
         made = {tuple(t.call for t in ts) for ts in whole.values()}
+        if self.recalled and not self.changed and any((a, b) in made and (b, a) in made for a, b in pairs):
+            return  # an earlier run made pairs and nothing changed: a second run stays cheap
+        if pairs:
+            self.say("Making pairs of steps in both orders with part of the budget left.")
         done = 0
         for a, b in pairs:
             if self.io.used >= share:
