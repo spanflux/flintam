@@ -36,7 +36,7 @@ MAX_BINDINGS = 5_000  # argument choices weighed for the target call
 MAX_VALUE_TARGETS = 6  # per case, to tell an effect's explanations apart
 PAST_GATES = True  # value targets also negate the earlier one-test refusals
 
-REASONS = ("untried", "shape", "value", "disagree", "boundary", "rewrite", "expect")
+REASONS = ("untried", "shape", "value", "disagree", "boundary", "rewrite", "expect", "order")
 
 
 @dataclass(frozen=True)

@@ -26,6 +26,7 @@ from flint.records.lang import format_case, format_tests
 from flint.records.learn import Learned, learn_call, predicts
 from flint.records.memory import Memory, episode_transitions
 from flint.records.observe import Transition
+from flint.records.orders import SEEN, candidates, differences, ends, found
 from flint.records.rewrite import SAME, expect_search, invented, met, system_sequences
 from flint.records.rules import Expect, World
 from flint.records.schema import Call, Outcome, Ref, Schema, State
@@ -39,6 +40,7 @@ NOT_REACHED = f"not reached in {MAX_ATTEMPTS} tries"
 CHECK_SHARE = 0.60  # a run with memory checks remembered tries up to this share
 LEARN_SHARE = 0.60  # learning starts no new try past this share of the budget
 INVENT_SHARE = 0.85  # invented tests stop here when expects are left to search for
+ORDER_SHARE = 0.5  # of the calls left after the tests, for making two steps in both orders
 START = "(start)"  # the call named by an expect broken in the reset state
 
 
@@ -52,7 +54,7 @@ class Try:
 
 @dataclass
 class Surprise:
-    kind: str  # crash | exception | broken
+    kind: str  # crash | exception | broken | order
     call: str
     text: str
     try_n: int
@@ -286,12 +288,15 @@ class _Mind:
             return after, touched, state, e
         return after, touched, state, None
 
-    def run_try(self, calls: list[Call], watch: tuple[Expect, ...] = ()) -> tuple[Try, bool]:
+    def run_try(self, calls: list[Call], watch: tuple[Expect, ...] = (),
+                whole: bool = False) -> tuple[Try, bool]:
         """Reset, then make the calls, guessing each outcome first. Stops at
         the first surprise. Returns the try and whether every guess held.
         After each call, the expects in `watch` are checked on the records as
         read back; a call that breaks one is a `broken` surprise, and the try
-        ends there too."""
+        ends there too. With `whole`, a wrong guess is relearned from and the
+        try goes on: two steps in both orders need both steps."""
+        held = True
         n = len(self.tries) + 1
         self.io.reset()
         tr = Try(n, [], [], self.io.calls_made)
@@ -346,11 +351,13 @@ class _Mind:
                 raise BudgetSpent("budget spent while reading back")
             if not ok:
                 self.relearn(call.name)
-                return tr, False
+                if not whole:
+                    return tr, False
+                held = False
             if broke:
                 return tr, False
             state = new_state
-        return tr, True
+        return tr, held
 
     def _as_made(self, call: Call, ids: dict[Ref, Ref]) -> Call:
         """The call with each record the plan imagined creating replaced by the
@@ -508,6 +515,7 @@ class _Mind:
             left -= covers[n]
         # the tries behind remembered surprises first: a fixed bug changes them
         remembered = [s for s in self.surprises() if 0 < s.try_n <= self.recalled_tries]
+        pairs = {s.try_n for s in remembered if s.kind == "order"}
         broke = self.recalled_broke
         surprised = sorted({s.try_n for s in remembered} | set(broke))
         order = surprised + [n for n in sorted(picked) if n not in surprised]
@@ -521,7 +529,7 @@ class _Mind:
             self.checked += 1
             watch = self.expects if n in broke else ()
             found = len(self.found)
-            tr, ok = self.run_try(list(self.tries[n - 1].calls), watch=watch)
+            tr, ok = self.run_try(list(self.tries[n - 1].calls), watch=watch, whole=n in pairs)
             if n in broke and len(self.found) > found:
                 continue  # it breaks an expect again, as remembered
             if n in broke and ok:  # the expect it broke holds now
@@ -529,8 +537,11 @@ class _Mind:
                 self.changed.add(name)
                 self.say(f"{name} no longer breaks the expect FlintAM remembered.")
                 continue
-            if not ok:
-                name = tr.calls[-1].name
+            if not ok or n in pairs:
+                other = self._other_than(n, tr.n)
+                if other is None:
+                    continue  # it went as remembered: the rule was wrong, not the memory
+                name = other
                 self.changed.add(name)
                 self.cut |= {k for k in range(self.recalled) if self.transitions[k].call.name == name}
                 self.say(f"{name} no longer does what FlintAM remembered; relearning it.")
@@ -538,6 +549,16 @@ class _Mind:
         self.check_calls = self.io.used
         self.say(f"Checked {self.checked} remembered tries in {self.io.used} calls"
                  + (f"; changed: {', '.join(sorted(self.changed))}." if self.changed else "; nothing changed."))
+
+    def _other_than(self, old: int, new: int) -> str | None:
+        """The first call of a replayed try that didn't go as remembered, or
+        None. Some behaviour no rule can say, and then the guess is wrong each
+        time though nothing changed."""
+        was, now = ([t for t in self.transitions if t.try_n == n] for n in (old, new))
+        for a, b in zip(was, now):
+            if (a.code, a.after) != (b.code, b.after):
+                return b.call.name
+        return None
 
     def check_expects(self) -> None:
         """Look in the model for the shortest sequence breaking each expect
@@ -599,6 +620,73 @@ class _Mind:
         self.found.append(Surprise("broken", calls[-1].name if calls else START, text, try_n, at, at))
         self.say(f"Broken: {text}.")
 
+    # ------------------------------------------------------ two steps, two orders
+
+    def _by_try(self) -> dict[int, list[Transition]]:
+        """The transitions of each try whose every call was read back whole."""
+        out: dict[int, list[Transition]] = {}
+        for t in self.transitions:
+            out.setdefault(t.try_n, []).append(t)
+        for k in self.cut:
+            out.pop(self.transitions[k].try_n, None)
+        return out
+
+    def _left(self, calls: list[Call]) -> list[dict]:
+        """What each earlier try of these two calls left, when both worked."""
+        key = tuple((c.name, c.args, c.caller) for c in calls)
+        return [left for _, left in ends(self._by_try()).get(key, [])]
+
+    def _in_order(self, calls: list[Call]) -> dict | None:
+        """Make the two calls. What they left, or None when one was refused."""
+        self.say(f"Try {len(self.tries) + 1} (order): {_names(calls)}.")
+        self._trace_try("order", calls)
+        tr, _ = self.run_try(calls, whole=True)
+        if not all(200 <= o.code < 300 for o in tr.outcomes):
+            return None
+        return self._left(calls)[-1]
+
+    def try_orders(self, share: int) -> None:
+        """Make pairs of steps in both orders, until `share` calls are used. An
+        order that is refused ends its pair. A pair that ends differently is
+        made once more before it counts."""
+        dom = domain(self.schema, self.transitions, self.world, start=self.start)
+        pairs = candidates(self.world, self.start, dom)
+        if pairs:
+            self.say("Making pairs of steps in both orders with part of the budget left.")
+        whole = self._by_try()  # from memory too; without the calls set aside as changed
+        made = {tuple(t.call for t in ts) for ts in whole.values()}
+        done = 0
+        for a, b in pairs:
+            if self.io.used >= share:
+                break
+            there, back = self._left([a, b]), self._left([b, a])
+            if (a, b) not in made:
+                done += 1
+                there += [self._in_order([a, b])]
+            if None in there or not there:
+                continue
+            if (b, a) not in made:
+                back += [self._in_order([b, a])]
+            if None in back or not back or not differences(self.world, self.start, a, b, there[0], back[0]):
+                continue
+            if len(there) < SEEN:
+                self._in_order([a, b])
+            if len(back) < SEEN:
+                self._in_order([b, a])
+        if done:
+            self.hindsight()
+            self.say(f"Tried {done} of {len(pairs)} pairs of steps.")
+
+    def orders(self) -> list[Surprise]:
+        """What the tries say about two steps in both orders, from this run and
+        from memory alike."""
+        by_try = self._by_try()
+        out = []
+        for text, call, n, other in found(self.world, self.start, by_try):
+            at = by_try[n][-1].at_call
+            out.append(Surprise("order", call.name, f"{text}; the other order is try {other}", n, at, at))
+        return out
+
     # ----------------------------------------------------------- the result
 
     def surprises(self) -> list[Surprise]:
@@ -615,7 +703,7 @@ class _Mind:
                     found = self.flagged.get((sig.name, case), self.io.calls_made) \
                         if kind == "exception" else at
                     out.append(Surprise(kind, sig.name, text, first.try_n if first else 0, at, found))
-        return out + self.found
+        return out + self.orders() + self.found
 
     def result(self, budget_spent: bool, stopped: str | None = None) -> LearnResult:
         dropped = []
@@ -644,6 +732,8 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
     The budget is shared in phases: learning starts no new try past 60% of
     it; invented tests may use calls up to 85% (all of it when there are no
     expects to search for, or with `only`); the expect search uses the rest.
+    When learning wasn't cut short, half of what is left goes to making two
+    steps in both orders, and the rest to meeting every target again.
     `budget_spent` says learning or the invented tests were cut short; the
     expect search using up its share doesn't count.
 
@@ -686,6 +776,13 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
             mind.io.max_calls = max_calls
             try:
                 mind.check_expects()
+            except BudgetSpent:
+                say(f"Budget of {max_calls} calls spent.")
+            mind.hindsight()
+        if not spent and only is None and mind.io.used < max_calls:
+            mind.io.max_calls = max_calls
+            try:
+                mind.try_orders(mind.io.used + int((max_calls - mind.io.used) * ORDER_SHARE))
             except BudgetSpent:
                 say(f"Budget of {max_calls} calls spent.")
             mind.hindsight()
