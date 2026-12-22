@@ -141,7 +141,7 @@ claude plugin marketplace add spanflux/flintam
 claude plugin install flint@flintam
 ```
 
-In Codex the same plugin installs with `codex plugin marketplace add spanflux/flintam` and `codex plugin add flint@flintam`. Any other agent that speaks MCP can start the server with `flint mcp`.
+In Codex the same plugin installs with `codex plugin marketplace add spanflux/flintam` and `codex plugin add flint@flintam`. Any other agent that speaks MCP can start the server with `flint mcp`. FlintAM's MCP server is [listed on Glama](https://glama.ai/mcp/servers/spanflux/flintam).
 
 FlintAM remembers what it learned about a system. Run `flint learn` again and it checks its old rules first, then spends the rest of its budget on what it hasn't found out yet. Signed in with `flint login`, a project can keep that memory on the FlintAM mind and pick it up on another machine or in CI. Signing up for FlintAM Cloud is free. [Memory and the FlintAM mind](https://github.com/spanflux/flintam/blob/main/docs/hosted-mind.md) says what it stores and what it never sees.
 
