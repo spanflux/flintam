@@ -135,3 +135,43 @@ def test_a_difference_seen_once_is_made_again():
         made = [tuple(c.name for c in t.calls) for t in result.tries if len(t.outcomes) == 2]
         if orders(result):
             assert made.count(("sign", "remove")) >= 2 and made.count(("remove", "sign")) >= 2
+
+
+NOISY = SIGNING + """
+call stamp(document d, {red, blue, green} ink, int size, bool wet) as user u
+  else -> 200, d.stamp = red
+"""
+NOISY = NOISY.replace("  status {draft, pending, completed}\n",
+                      "  status {draft, pending, completed}\n  stamp {red, blue, green, none}\n")
+
+
+class Noisy(Signing):
+    """Signing, beside a call whose answer no rule in the language can give, so
+    learning and the invented tests go on until the calls run out."""
+
+    def __init__(self):
+        super().__init__(fixed=False)
+        self.world = parse(NOISY)
+        self.schema = self.world.schema
+        self._start = {**START, "document": {i: {**d, "stamp": "none"} for i, d in START["document"].items()}}
+        self.reset()
+
+    def call(self, call: Call) -> Outcome:
+        if call.name != "stamp":
+            return super().call(call)
+        self.calls_made += 1
+        a = dict(call.args)
+        n = a["size"] * 7 + len(a["ink"]) * 5 + a["wet"] * 3
+        if n % 3 == 0:
+            return Outcome(400)
+        self.state["document"][a["d"]]["stamp"] = ("red", "blue", "green")[n % 7 % 3]
+        return Outcome(200)
+
+
+def test_pairs_get_their_calls_when_learning_never_finishes():
+    lines = []
+    result = run(Noisy(), NOISY, max_calls=260, say=lines.append)
+    assert result.budget_spent
+    assert any("(order)" in line for line in lines)
+    assert orders(result)
+    assert result.calls <= 260

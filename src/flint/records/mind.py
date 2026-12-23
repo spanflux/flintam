@@ -41,6 +41,7 @@ CHECK_SHARE = 0.60  # a run with memory checks remembered tries up to this share
 LEARN_SHARE = 0.60  # learning starts no new try past this share of the budget
 INVENT_SHARE = 0.85  # invented tests stop here when expects are left to search for
 ORDER_SHARE = 0.5  # of the calls left after the tests, for making two steps in both orders
+ORDER_KEPT = 0.15  # of the budget, for that when learning was cut short
 START = "(start)"  # the call named by an expect broken in the reset state
 
 
@@ -735,7 +736,9 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
     it; invented tests may use calls up to 85% (all of it when there are no
     expects to search for, or with `only`); the expect search uses the rest.
     When learning wasn't cut short, half of what is left goes to making two
-    steps in both orders, and the rest to meeting every target again.
+    steps in both orders, and the rest to meeting every target again. When it
+    was, the pairs come right after it, with up to 15% of the budget, and the
+    invented tests get what is left of their share.
     `budget_spent` says learning or the invented tests were cut short; the
     expect search using up its share doesn't count.
 
@@ -769,6 +772,8 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
             spent = True
         mind.hindsight()
         try:
+            if spent and only is None and mind.io.used < invent_cap:
+                mind.try_orders(min(invent_cap, mind.io.used + int(max_calls * ORDER_KEPT)))
             mind.invent_tests()
         except BudgetSpent:
             spent = True
