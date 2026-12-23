@@ -184,7 +184,7 @@ In GitHub Actions, the FlintAM diff action does this on every pull request. It s
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: spanflux/flintam@v0.1.6
+- uses: spanflux/flintam@v0.1.7
   with:
     start: python app.py --port 8000
     ready-url: http://127.0.0.1:8000/users
@@ -262,7 +262,7 @@ FlintAM makes real calls, and calls change data. These limits are built into the
 - Any other host is refused. To use one anyway, name it on the command line with `--allow-host NAME`; FlintAM prints a warning and waits for you to type `yes`. It can't be set in `flint.toml`, so it never happens by accident in CI.
 - FlintAM needs a reset. Without one in `flint.toml`, `learn` refuses to start. The reset is yours: FlintAM runs it as written before every try, so a `cmd:` reset runs that command on your machine.
 - Only calls that match `allow` are sent. `DELETE` is never sent unless a pattern names it. Values in a path are percent-encoded, so a value can't add segments, and a path with a `.` or `..` segment is never sent.
-- Each run has a call budget, 1,000 calls and reads by default (`--max-calls`). When it runs out, the try is kept as far as it went, the rules file is still written, and FlintAM says the budget ran out.
+- Each run has a call budget, 1,000 calls and reads by default (`--max-calls`). When it runs out, the try is kept as far as it went, the rules file is still written, and FlintAM says the budget ran out. If you stop a run with Ctrl-C, FlintAM keeps what it has learned and writes the files too.
 - Tokens come from environment variables and are never written to `behaviour.flint`, the evidence, or the output.
 
 ## For coding agents
@@ -291,7 +291,7 @@ They run FlintAM on your machine, with no key and no cost.
 
 - A rule can be wrong until a surprise shows it. FlintAM keeps the rules that best explain the calls it made, and a state it never reached can still behave differently. The tries listed under each case say how much stands behind it.
 - FlintAM learns rules of state, not of time. Timeouts, schedules, concurrency and anything that needs a clock are outside it.
-- The rule language adds and subtracts, and nothing more. A price times a discount can't be written yet.
+- The rule language adds and subtracts, and nothing more. FlintAM can learn that a balance moves by the new amount less the old one, but a price times a discount can't be written yet.
 - Conditions reach one step through a reference (`o.product.stock`), not further, and rules don't search for a record by value. A service that needs that can link the record with a reference field.
 - Reading records back costs calls. Every call is followed by reads of the records it touched, and those count against the budget.
 - The sample services are small: 4 record types and 7 or 8 calls each. FlintAM has since learned six real apps (Gitea, Vikunja, Kimai, Redmine, listmonk and Directus) and found two bugs we reported ([Gitea](https://github.com/go-gitea/gitea/issues/41012), [listmonk](https://github.com/knadh/listmonk/issues/3440)). How completely it learns services that large is still to be measured.
