@@ -111,7 +111,7 @@ A system, to FlintAM, is a world of records. The shop has users, products, coupo
 
 Before each call FlintAM predicts the answer with the rules it has. When the answer differs, it is surprised, and it proposes rules around what changed: the status code, the fields that moved, the records created. It keeps the set of rules that explains everything it has seen, preferring fewer and simpler conditions, and relearns over the whole try at the end of each one. This is the method it uses on games, written for records.
 
-Then it chooses its next experiment on purpose. It aims at calls it hasn't tried, at the edges of its conditions (`qty = p.stock`, then one more), and at states where two equally good sets of rules disagree, and it plans the calls that get there in its own model.
+Then it chooses its next experiment on purpose. It aims at calls it hasn't tried, at records that belong together (a credit and an invoice of the same customer), at the edges of its conditions (`qty = p.stock`, then one more), and at states where two equally good sets of rules disagree, and it plans the calls that get there in its own model.
 
 When its rules settle, FlintAM imagines. It rewrites each learned case one change at a time (widen a set, drop a test, move a boundary by one, change the code or an effect), finds a state where the rewrite would answer differently, and makes that call for real. If the system agrees with the learned rule, the sequence is kept as an invented test that pins the rule down. If it agrees with the rewrite, that's a surprise, and FlintAM learns again. With `expect` lines, it also searches its model for calls that would break each one, and runs the shortest it finds.
 
@@ -131,7 +131,7 @@ Surprises come in four kinds:
 - `crash`: the system answered with a server error (5xx).
 - `exception`: a case that breaks the system's own pattern, kept narrow because a handful of calls need it, such as a call that returns 409 for every shipped order except one with a coupon.
 - `broken`: a sequence of calls that breaks one of your `expect` lines.
-- `order`: two steps that both work but end differently depending on which comes first, such as a document that completes when a person is removed before the last signature, but stays pending when they are removed after it. FlintAM looks for these with the calls left after learning, so a small `--max-calls` may not reach them.
+- `order`: two steps that both work but end differently depending on which comes first, such as a document that completes when a person is removed before the last signature, but stays pending when they are removed after it. FlintAM sets aside calls for these even when learning is cut short, but a small `--max-calls` may reach only some of them.
 
 Exceptions are often the most interesting thing in the file, because no error code marks them. Read each one as a question: is this what the system should do?
 
@@ -184,7 +184,7 @@ In GitHub Actions, the FlintAM diff action does this on every pull request. It s
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: spanflux/flintam@v0.1.5
+- uses: spanflux/flintam@v0.1.6
   with:
     start: python app.py --port 8000
     ready-url: http://127.0.0.1:8000/users
