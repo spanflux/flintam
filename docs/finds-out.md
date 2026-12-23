@@ -41,18 +41,18 @@ Guess: cancel -> 200. Trying cancel on order#2 (status=paid) as user#2... surpri
 Try 10 (shape): cancel when u.role = staff.
 Guess: cancel -> 409. Trying cancel on order#4 (status=unpaid) as user#3... surprise, 200.
 ...
-Try 158 (rewrite): restock case 1: drop n >= 1; restock when u.role = staff and n < 1 and p.active = false.
-Guess: restock -> 400. Trying restock on product#3 (active=false), n=0 as user#3... 400, as guessed.
-Try 160 (expect): the model breaks expect product.stock >= 0 with create_order.
+Try 165 (rewrite): restock case 1: drop n >= 1; restock when u.role = staff and n < 1 and p.active = true.
+Guess: restock -> 400. Trying restock on product#2 (active=true), n=0 as user#3... 400, as guessed.
+Try 166 (expect): the model breaks expect product.stock >= 0 with create_order.
 Broken: expect product.stock >= 0: create_order.
 ...
 
-Learned 24 cases for 8 calls from 1000 calls in 201 tries.
+Learned 24 cases for 8 calls from 1000 calls in 207 tries.
 Surprises:
-  crash      pay: case o.customer = u -> 500 (2 calls) (try 89). Rerun: flint replay 89
+  crash      pay: case o.customer = u -> 500 (2 calls) (try 91). Rerun: flint replay 91
   crash      refund: case u.role = staff -> 500 (3 calls) (try 71). Rerun: flint replay 71
-  broken     expect product.stock >= 0: create_order (try 160). Rerun: flint replay 160
-  broken     expect coupon.uses_left >= 0: apply_coupon (try 161). Rerun: flint replay 161
+  broken     expect product.stock >= 0: create_order (try 166). Rerun: flint replay 166
+  broken     expect coupon.uses_left >= 0: apply_coupon (try 167). Rerun: flint replay 167
 Rules: docs/examples/shop/behaviour.flint
 Evidence: docs/examples/shop/behaviour.evidence.jsonl
 ```
@@ -62,14 +62,14 @@ Read the surprises first. Two calls crash the shop with a server error, and two 
 ```
 call refund(order o) as user u
   case o.status = paid and u.role = staff       -> 200, o.status = refunded, o.product.stock += o.items
-      -- seen in tries 53, 72, 73, 74, 75, 76, 93, 97, 100, 101, 103, 106, 110, 113, 133, 143, 149, 150, 157, 164, 165, 172, 173, 174, 187, 194, 195, 201 (28 calls). Rerun: flint replay 53
+      -- seen in tries 53, 72, 73, 74, 75, 76, 104, 105, 113, 116, 118, 119, 121, 124, 141, 150, 156, 157, 164, 170, 171, 178, 179, 180, 192, 199, 200, 206 (28 calls). Rerun: flint replay 53
   case u.role = staff and o.status != cancelled -> 409
-      -- seen in tries 12, 35, 69, 106, 112, 151, 154, 157, 167 (9 calls). Rerun: flint replay 12
+      -- seen in tries 12, 35, 69, 103, 121, 125, 158, 161, 164, 173 (10 calls). Rerun: flint replay 12
   case u.role = staff                           -> 500
-      -- seen in tries 71, 155, 156 (3 calls). Rerun: flint replay 71
+      -- seen in tries 71, 162, 163 (3 calls). Rerun: flint replay 71
       -- surprise: crash. Rerun: flint replay 71
   else                                          -> 403
-      -- seen in tries 11, 25, 26, 49, 51, 70, 76, 99, 152, 153 (10 calls). Rerun: flint replay 11
+      -- seen in tries 11, 25, 26, 49, 51, 70, 76, 97, 100, 107, 110, 159, 160 (13 calls). Rerun: flint replay 11
 ```
 
 Read it from the top: staff can refund a paid order, which puts its items back in stock; staff get 409 on any other order, except a cancelled one, where the shop crashes; everyone else gets 403. Ask FlintAM why the crash happens:
@@ -121,7 +121,7 @@ Everything is seeded and budgeted by calls, so the same seed against the same sy
 
 `flint learn` writes two files next to `flint.toml`:
 
-- `behaviour.flint`: the rules, for people and agents to read and to keep in the repository. Under every case, a comment says which tries it was seen in, how many calls, and the command that reruns one. At the end come the surprises and the number of invented tests.
+- `behaviour.flint`: the rules, for people and agents to read and to keep in the repository. Under every case, a comment says which tries it was seen in, how many calls, and the command that reruns one. If a call also changes records it doesn't name, the comment says which kind, since no rule can say it. At the end come the surprises and the number of invented tests.
 - `behaviour.evidence.jsonl`: one line per try, invented tests included, with the calls, the answers and the records read back. This is what makes every rule rerunnable.
 
 The rules are written in the records dialect of FlintAM's [rule language](rule-language.md#the-records-dialect), so `what-if` and `diff` can read them back, and you can edit a copy by hand. The header names the seed; the date is left out unless you pass `--date`, so a rerun gives the same file byte for byte.
@@ -171,7 +171,7 @@ uv run flint diff
 ```
 
 ```
-3 of 201 recorded tries no longer match (tries 71, 155, 156).
+3 of 207 recorded tries no longer match (tries 71, 162, 163).
 Changed rules:
   refund
     was  case u.role = staff -> 500
@@ -184,7 +184,7 @@ In GitHub Actions, the FlintAM diff action does this on every pull request. It s
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: spanflux/flintam@v0.1.7
+- uses: spanflux/flintam@v0.1.8
   with:
     start: python app.py --port 8000
     ready-url: http://127.0.0.1:8000/users
@@ -223,7 +223,7 @@ flint learn http://localhost:8000 --spec src/flint/bench/services/shop/openapi.j
 Found the OpenAPI document at src/flint/bench/services/shop/openapi.json: 15 paths, 8 calls FlintAM can make.
 Wrote flint-shop/flint.toml and schema.flint; edit them to change what FlintAM tries. Learning shop now.
 ...
-Learned 24 cases for 8 calls from 1000 calls in 201 tries.
+Learned 24 cases for 8 calls from 1000 calls in 206 tries.
 ```
 
 Without `--spec`, FlintAM looks for the description at the usual paths (`/openapi.json`, `/swagger.json`, `/v3/api-docs` and others). If your service doesn't serve one, save it as JSON and pass it with `--spec`, as here; YAML works too when PyYAML is installed. The reset is a call, a method and a path (`"POST /__reset"`), or else a command FlintAM runs as written. A service that needs a login takes `--token-env SHOP_TOKEN`, the name of an environment variable holding a token. The next time, `flint learn flint-shop` starts from the files FlintAM wrote.

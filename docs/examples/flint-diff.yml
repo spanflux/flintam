@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Start the service and compare the rules
-        uses: spanflux/flintam@v0.1.7
+        uses: spanflux/flintam@v0.1.8
         with:
           start: python app.py --port 8000           # change: however your service starts
           ready-url: http://127.0.0.1:8000/users     # change: any path on it; any answer counts
