@@ -8,7 +8,7 @@
 <text class="l" style="animation-name:a2" x="18" y="123.4" fill="#7cf2a4" font-weight="600">1  Learn. A sample orders API runs on localhost, with six planted bugs.</text>
 <text class="l" style="animation-name:a3" x="18" y="142.2" fill="#b9cdc2" font-weight="400">   FlintAM has never seen it. It tries calls, watches what changes, and keeps</text>
 <text class="l" style="animation-name:a4" x="18" y="161.1" fill="#b9cdc2" font-weight="400">   the rules that explain everything it saw.</text>
-<text class="l" style="animation-name:a5" x="18" y="179.9" fill="#b9cdc2" font-weight="400">   Learned 24 cases for 8 calls from 1000 calls in 208 tries (3.9 s).</text>
+<text class="l" style="animation-name:a5" x="18" y="179.9" fill="#b9cdc2" font-weight="400">   Learned 24 cases for 8 calls from 1000 calls in 194 tries (3.4 s).</text>
 <text class="l" style="animation-name:a7" x="18" y="217.6" fill="#b9cdc2" font-weight="400">   The rule it wrote for shipping an order:</text>
 <text class="l" style="animation-name:a8" x="18" y="236.5" fill="#ffffff" font-weight="400">     call ship(order o) as user u</text>
 <text class="l" style="animation-name:a9" x="18" y="255.3" fill="#ffffff" font-weight="400">       case u.role = staff and o.status in {cancelled, paid, refunded} -&gt; 200, o.status = shipped</text>
@@ -18,8 +18,8 @@
 <text class="l" style="animation-name:a14" x="18" y="349.6" fill="#b9cdc2" font-weight="400">   On the way it found 2 crashes and 2 broken expect lines:</text>
 <text class="l" style="animation-name:a15" x="18" y="368.5" fill="#ff7a2f" font-weight="400">     crash      pay: case o.customer = u -&gt; 500, try 78</text>
 <text class="l" style="animation-name:a16" x="18" y="387.3" fill="#ff7a2f" font-weight="400">     crash      refund: case u.role = staff -&gt; 500, try 83</text>
-<text class="l" style="animation-name:a17" x="18" y="406.2" fill="#ff7a2f" font-weight="400">     broken     expect product.stock &gt;= 0: create_order, try 160</text>
-<text class="l" style="animation-name:a18" x="18" y="425.0" fill="#ff7a2f" font-weight="400">     broken     expect coupon.uses_left &gt;= 0: apply_coupon, try 161</text>
+<text class="l" style="animation-name:a17" x="18" y="406.2" fill="#ff7a2f" font-weight="400">     broken     expect product.stock &gt;= 0: create_order, try 181</text>
+<text class="l" style="animation-name:a18" x="18" y="425.0" fill="#ff7a2f" font-weight="400">     broken     expect coupon.uses_left &gt;= 0: apply_coupon, try 182</text>
 <text class="l" style="animation-name:a20" x="18" y="462.7" fill="#7cf2a4" font-weight="600">2  Imagine. What if only paid orders could ship?</text>
 <text class="l" style="animation-name:a21" x="18" y="481.6" fill="#b9cdc2" font-weight="400">   FlintAM plays the changed rule forward in its model. No call reaches the shop.</text>
 <text class="l" style="animation-name:a22" x="18" y="500.4" fill="#ffffff" font-weight="400">     outcome     ship on order#4 (status=cancelled) as user#3: 200 before, 409 now (after try 13)</text>
