@@ -265,3 +265,15 @@ def test_outcomes_no_test_can_tell_apart_are_folded():
     # the else is the only failing group; the 200s can't be told apart from it
     assert [c.code for c in learned.rules.cases] == [500]
     assert learned.support == {0: [2]} and learned.crashes == [0]
+
+
+def test_a_call_that_also_crashes_is_not_learned_as_always_working():
+    """Refused, working and crashing on the same state: working explains the most calls,
+    but the rules must not say so over a crash."""
+    world = parse(NOTES)
+    t = observe(world, {"user": {1: {"role": "a"}}, "note": {}}, Call("ping", (), caller=1))
+    def got(code, n):
+        return Transition(t.call, t.before, code, t.after, t.touched, 0, n)
+    ts = [got(code, n) for n, code in enumerate((422, 422, 200, 200, 200, 500))]
+    learned = learn_call(world.schema.call("ping"), ts, world.schema)
+    assert [c.code for c in learned.rules.cases] == [422]

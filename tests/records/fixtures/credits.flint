@@ -1,0 +1,35 @@
+-- a credit pays an open invoice, but only one of the same customer
+world credits
+
+record user
+  role {boss}
+record client
+  owes {none, half, full}
+record invoice
+  status {draft, sent, partial, paid, cancelled}
+  state  {live, archived, deleted}
+  client -> client
+record credit
+  status {draft, sent, applied}
+  state  {live, archived, deleted}
+  client -> client
+
+call use_credit(credit c, invoice i, {half, full} amount) as user u
+  case c.client != i.client                 -> 422
+  case i.status in {draft, paid, cancelled} -> 422
+  case i.state = deleted                    -> 422
+  case c.status != sent                     -> 422
+  case c.state = deleted                    -> 422
+  else                                      -> 200, c.status = applied, i.status = paid
+
+call delete_credit(credit c) as user u
+  case c.state = deleted -> 422
+  else                   -> 200, c.state = deleted
+
+call delete_invoice(invoice i) as user u
+  case i.state = deleted -> 422
+  else                   -> 200, i.state = deleted
+
+call cancel_invoice(invoice i) as user u
+  case i.status in {sent, partial} -> 200, i.status = cancelled
+  else                             -> 422

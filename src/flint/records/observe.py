@@ -9,6 +9,7 @@ argument's field (`o.status`), or one step through a reference
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 
 from flint.records.engine import value_of
@@ -79,6 +80,14 @@ def catalog(sig: CallSig, schema: Schema) -> list[PathInfo]:
                 for g in schema.record(f.target).fields:
                     three.append(PathInfo(root.path + (f.name, g.name), g.kind, g.words, g.target))
     return roots + two + three
+
+
+def linked(cat: list[PathInfo]) -> list[tuple[Path, Path]]:
+    """Fields of two different arguments that point at one type of record: a
+    credit's customer and an invoice's customer."""
+    refs = [pi for pi in cat if pi.kind == "ref" and len(pi.path) == 2]
+    return [(a.path, b.path) for a, b in itertools.combinations(refs, 2)
+            if a.target == b.target and a.path[0] != b.path[0]]
 
 
 def values(t: Transition, sig: CallSig, schema: Schema, cat: list[PathInfo]) -> dict[Path, Value]:

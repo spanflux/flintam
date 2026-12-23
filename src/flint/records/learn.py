@@ -21,6 +21,9 @@ ties, and every rule keeps the transitions behind it.
    case.
 4. Alternatives: for each case, every other conjunction of the same length
    that separates equally.
+   When a call that worked is folded into a refusal, the list is made again
+   with the largest group that worked as the else group and a case for each
+   reason to refuse, and kept if fewer transitions are folded and no crash is.
 5. Exceptions: a case B is an exception when another case A has the same code
    and effects, B has more tests than A, and B's support is at most a third
    of A's.
@@ -70,6 +73,7 @@ from flint.records.schema import CallSig, Schema
 
 MAX_TESTS_IN_CASE = 3
 MAX_SPLITS = 3
+MAX_REASONS = 8  # splits when the refusals are the cases: one for each reason to refuse
 MAX_SPLIT_TESTS = 60  # split tests tried per group
 MAX_ALTERNATIVES = 32  # per case
 MAX_TRIPLE_POOL = 40  # tests combined when looking for alternatives of three tests
@@ -297,17 +301,22 @@ def _untried(sig: CallSig) -> Learned:
     return Learned(CallRules(sig, (Case((), UNTRIED_CODE),)), {}, {0: []}, [], [])
 
 
-def learn_call(sig: CallSig, transitions: list[Transition], schema: Schema) -> Learned:
-    """Learn one call's cases from the transitions of that call in the list.
-    Support lists indices into `transitions`."""
-    items = [(i, t) for i, t in enumerate(transitions)
-             if t.call.name == sig.name and not left_to_engine(sig, t)]
-    if not items:
-        return _untried(sig)
-    c = _Call(sig, items, schema)
-    parts = c.group()
-    big = [p for p in parts if p.code >= 400] or parts
-    else_part = max(big, key=lambda p: (len(p.members), -p.code, -parts.index(p)))
+def _works(p: _Part) -> bool:
+    return 200 <= p.code < 300
+
+
+def _largest(some: list[_Part], parts: list[_Part]) -> _Part:
+    return max(some, key=lambda p: (len(p.members), -p.code, -parts.index(p)))
+
+
+def _count(parts: list[_Part]) -> int:
+    return sum(len(p.members) for p in parts)
+
+
+def _decide(c: _Call, parts: list[_Part], else_part: _Part,
+            max_splits: int = MAX_SPLITS) -> tuple[list, _Part, list[_Part]]:
+    """The decision list that ends in `else_part`: its cases, that part, and
+    the groups no case could be found for."""
     pool = []
     for p in parts:
         if p is not else_part and p.outcome() == else_part.outcome():
@@ -315,6 +324,7 @@ def learn_call(sig: CallSig, transitions: list[Transition], schema: Schema) -> L
         else:
             pool.append(p)
 
+    lost: list[_Part] = []
     chosen: list[tuple[tuple[Test, ...], _Part, list]] = []
     while len(pool) > 1:
         tried = []
@@ -332,13 +342,37 @@ def learn_call(sig: CallSig, transitions: list[Transition], schema: Schema) -> L
             continue
         p, others, _ = max(tried, key=lambda x: (len(x[0].members), -pool.index(x[0])))
         halves = None
-        if p.splits < MAX_SPLITS and len(p.members) > 1:
+        if p.splits < max_splits and len(p.members) > 1:
             halves = c.split(_bits(p.members), others)
         at = pool.index(p)
         pool.remove(p)
         if halves is not None:  # retried; otherwise folded into the else case
             for h in reversed(halves):
                 pool.insert(at, _Part(p.code, p.slots, c.members(h), p.splits + 1))
+        else:
+            lost.append(p)
+    return chosen, else_part, lost
+
+
+def learn_call(sig: CallSig, transitions: list[Transition], schema: Schema) -> Learned:
+    """Learn one call's cases from the transitions of that call in the list.
+    Support lists indices into `transitions`."""
+    items = [(i, t) for i, t in enumerate(transitions)
+             if t.call.name == sig.name and not left_to_engine(sig, t)]
+    if not items:
+        return _untried(sig)
+    c = _Call(sig, items, schema)
+    parts = c.group()
+    big = [p for p in parts if p.code >= 400] or parts
+    chosen, else_part, lost = _decide(c, parts, _largest(big, parts))
+    if 400 <= else_part.code < 500 and any(_works(p) for p in lost):
+        # it was seen to work where the list says it is refused: working takes more tests than
+        # a case may have. Told the other way round, the refusals are the cases. A crash is
+        # never folded away for it.
+        parts = c.group()
+        other = _decide(c, parts, _largest([p for p in parts if _works(p)], parts), MAX_REASONS)
+        if _count(other[2]) < _count(lost) and not any(p.code >= 500 for p in other[2]):
+            chosen, else_part, _ = other
 
     cases = [Case(conj, p.code, p.effects()) for conj, p, _ in chosen]
     cases.append(Case((), else_part.code, else_part.effects()))

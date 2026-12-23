@@ -26,6 +26,7 @@ from flint.records.observe import (
     binding,
     catalog,
     left_to_engine,
+    linked,
     same,
 )
 from flint.records.rules import Test, World
@@ -282,6 +283,9 @@ def targets(world: World, learned: dict[str, Learned], transitions: list[Transit
         if not left_to_engine(sig, t):
             tried[sig.name].append((binding(sig, t.call), t.before))
 
+    def worked(name: str) -> bool:
+        return any(t.call.name == name and 200 <= t.code < 300 for t in transitions)
+
     untried, values, disagree, boundary, deeper = [], [], [], [], []
     for sig in schema.calls:
         name = sig.name
@@ -293,6 +297,15 @@ def targets(world: World, learned: dict[str, Learned], transitions: list[Transit
         for a, b in itertools.combinations(refs, 2):  # the caller is the hold's user, or not
             if a.target == b.target and (len(a.path) == 1 or len(b.path) == 1):
                 values += [Target(name, (Test(a.path, op, b.path),), "value") for op in ("=", "!=")]
+        links = [Test(a, "=", b) for a, b in linked(cat)]
+        for link in links:  # two records of the same third one, or not
+            values += [Target(name, (Test(link.left, op, link.right),), "value") for op in ("=", "!=")]
+        if links and not worked(name):
+            # the match alone can meet another refusal (an invoice already paid), so each
+            # value is tried with it until the call works once
+            values += [Target(name, (link, Test(pi.path, "=", v)), "value") for link in links
+                       for pi in cat if pi.kind in ("word", "bool")
+                       for v in (pi.words if pi.kind == "word" else (False, True))]
         for pi in cat:
             if pi.kind in ("word", "bool"):
                 for v in (pi.words if pi.kind == "word" else (False, True)):
@@ -341,7 +354,7 @@ def targets(world: World, learned: dict[str, Learned], transitions: list[Transit
                         values.append(Target(name, (Test(pi.path, "=", v),) + gates, "value"))
         values += [Target(name, tests, "value")
                    for tests in _value_targets(name, ld, sig, schema, transitions)]
-        if not any(t.call.name == name and 200 <= t.code < 300 for t in transitions):
+        if not worked(name):
             # never seen to succeed: two values more inside each case, to find the state it
             # needs
             words = [(pi.path, v) for pi in cat if pi.kind in ("word", "bool")

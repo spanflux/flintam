@@ -15,7 +15,15 @@ import itertools
 from dataclasses import dataclass
 
 from flint.records.engine import holds
-from flint.records.observe import PathInfo, Transition, binding, catalog, same, values
+from flint.records.observe import (
+    PathInfo,
+    Transition,
+    binding,
+    catalog,
+    linked,
+    same,
+    values,
+)
 from flint.records.rules import Effect, Test
 from flint.records.schema import CallSig, Path, Schema, Value
 
@@ -188,6 +196,9 @@ def raw_tests(group: list[dict], others: list[dict], cat: list[PathInfo], mode: 
                 continue
             add(Test(pi.path, "=", q.path))
             add(Test(pi.path, "!=", q.path))
+    for a, b in linked(cat):  # two arguments' references against each other
+        add(Test(a, "=", b))
+        add(Test(a, "!=", b))
     for pi, qi in itertools.permutations(cat, 2):  # numbers and words against each other
         if pi.kind == "int" and qi.kind == "int":
             add(Test(pi.path, "<", qi.path))
