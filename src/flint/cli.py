@@ -11,6 +11,7 @@ from typing import TextIO
 
 import numpy as np
 
+from flint.agents.connections import THINKING
 from flint.agents.random_agent import run_random
 from flint.env import Env, GameOver
 from flint.games import list_games, load_game
@@ -684,7 +685,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", default="claude-sonnet-5-5",
                    help="the language-model agent's model: a claude-* or gemini-* name "
                         "(e.g. gemini-4-carbon)")
-    p.add_argument("--thinking", default="on", choices=("on", "off", "low", "medium", "high"),
+    p.add_argument("--thinking", default="on", choices=THINKING,
                    help="the language model's thinking: on (its default), off, or a level")
     p.add_argument("--budget", type=float,
                    help="spending cap in US dollars for the whole run (language-model agent: "
