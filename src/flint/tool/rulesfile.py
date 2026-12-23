@@ -93,6 +93,8 @@ def _notes(result: LearnResult) -> dict[tuple[str, int], list[str]]:
             if name in result.further and 200 <= rules.cases[i].code < 300:
                 lines.append(f"also changes {' and '.join(result.further[name])} records it doesn't name, "
                              "which no rule can say")
+            if name in result.makes and 200 <= rules.cases[i].code < 300:
+                lines.append(f"also makes {' and '.join(result.makes[name])} records, which no rule can say")
             notes[(name, i)] = lines
     return notes
 

@@ -113,7 +113,8 @@ def test_a_call_with_nothing_new_is_not_learned_again(monkeypatch):
     monkeypatch.setattr(mind, "learn_call", counted)
     world, result = learned_bank()
     assert len(asked) == len(set(asked))  # never twice from the same evidence
-    assert result.learned == learn_world(world.schema, result.transitions)[1]
+    whole = result.transitions[:min(result.cut, default=None)]  # the budget can cut the last one short
+    assert result.learned == learn_world(world.schema, whole)[1]
 
 
 def test_targets_counted_as_the_evidence_grows_are_those_counted_afresh():

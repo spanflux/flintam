@@ -37,7 +37,7 @@ from flint.records.lang import format_case, format_tests
 from flint.records.learn import Learned, learn_call, predicts
 from flint.records.memory import Memory, episode_transitions
 from flint.records.observe import Transition, left_by
-from flint.records.orders import SEEN, candidates, differences, ends, found
+from flint.records.orders import SEEN, candidates, differences, ends, found, lost, reach
 from flint.records.rewrite import SAME, expect_search, invented, met, system_sequences
 from flint.records.rules import Expect, World
 from flint.records.schema import Call, Outcome, Ref, Schema, State
@@ -59,6 +59,7 @@ LEARN_SHARE = 0.60  # learning starts no new try past this share of the budget
 INVENT_SHARE = 0.85  # invented tests stop here when expects are left to search for
 ORDER_SHARE = 0.5  # of the calls left after the tests, for making two steps in both orders
 ORDER_KEPT = 0.15  # of the budget, for that when learning was cut short
+LOOK_SHARE = 0.05  # of the budget, for reading records a call has no reason to change
 START = "(start)"  # the call named by an expect broken in the reset state
 
 
@@ -100,6 +101,7 @@ class LearnResult:
     changed: frozenset[str] = frozenset()  # calls whose remembered rules no longer held
     check_calls: int = 0  # calls used by the start and the check (memory's rules back in use)
     further: dict[str, tuple[str, ...]] = field(default_factory=dict)  # call -> the types it changes unnamed
+    makes: dict[str, tuple[str, ...]] = field(default_factory=dict)  # call -> the types it makes unnamed
 
 
 def _show(call: Call, state: State, schema: Schema) -> str:
@@ -185,6 +187,13 @@ class _Mind:
         # call -> type -> the fields that tie the records it changes, unnamed, to its arguments
         # (None when nothing ties them)
         self.further: dict[str, dict[str, frozenset[str] | None]] = {}
+        self.makes: dict[str, set[str]] = {}  # call -> the types it makes records of without saying so
+        self.own_new: Counter = Counter()  # (call, code, type) -> records it was seen to make itself
+        self.look_share = LOOK_SHARE
+        self.max_calls = max_calls
+        self.remembered: set[str] = set()  # calls an earlier run learned about
+        self.looked = 0  # calls used for looking around
+        self.looked_at: set[tuple] = set()  # what was looked around already
         self.known: dict[str, tuple[list, Learned]] = {}  # call -> the evidence learned from, and what
         self.world, self.learned = self._learn_all()
         self._flag()
@@ -355,6 +364,9 @@ class _Mind:
             made, planned, _ = step(self.world, planned, call)
             call = self._as_made(call, ids)
             guess, guessed, _ = step(self.world, state, call)
+            look = self._look_due(call, guess, state, guessed)
+            if look and tr.calls and self._changed_around(call, state, set()):
+                look = None  # an earlier call did that, unnoticed; its own look will tell
             at = self.io.calls_made
             try:
                 out = self.io.call(call)
@@ -373,8 +385,11 @@ class _Mind:
             else:
                 after, touched, new_state, cut = self._read_back(call, state, out)
             aside: State = {}
-            if cut is None and call.name in self.further and not 400 <= out.code < 500:
-                aside, cut = self._read_further(call, state, touched)
+            if cut is None and not 400 <= out.code < 500:
+                if call.name in self.further or call.name in self.makes:
+                    aside, cut = self._read_further(call, state, touched)
+                if cut is None and look and 200 <= out.code < 300:
+                    cut = self._look_around(call, state, touched, aside, look)
             t = Transition(call, state, out.code, after, frozenset(touched), n, at, aside)
             if aside:
                 new_state = left_by(t)
@@ -413,6 +428,77 @@ class _Mind:
 
     # ---------------------------------------------------- changes out of sight
 
+    def _look_due(self, call: Call, guess: Outcome, state: State, guessed: State) -> tuple | None:
+        """Whether to read what surrounds this call's records too, once it is
+        made: the first time it works with these words and these changes, as
+        long as the share of the budget for it lasts. What an earlier run
+        found out is remembered."""
+        if not 200 <= guess.code < 300 or call.name in self.remembered - self.changed:
+            return None
+        kinds = {p.name: p.kind for p in self.schema.call(call.name).params}
+        words = tuple((n, v) for n, v in call.args if kinds[n] in ("word", "bool"))
+        changes = frozenset((typ, f) for typ, recs in guessed.items() for rid, rec in recs.items()
+                            for f in rec if rec[f] != state.get(typ, {}).get(rid, {}).get(f))
+        key = (call.name, words, changes)
+        around = self._around(call, state)
+        cost = 2 * (len(around) + sum(len(ids) for ids in around.values()))
+        if key in self.looked_at or not around or self.looked + cost > self.look_share * self.max_calls:
+            return None
+        return key
+
+    def _around(self, call: Call, state: State) -> dict[str, list[int]]:
+        """The records that point at one the call names, or at one of those
+        beside it: type -> ids. A type that could have such records is there
+        with none, since the call may make some."""
+        near, out = set(reach(call, state, self.schema)), {}
+        types = {typ for typ, _ in near}
+        for r in self.schema.records:
+            refs = [f for f in r.fields if f.kind == "ref" and f.target in types]
+            if refs:
+                out[r.name] = [rid for rid, rec in sorted(state.get(r.name, {}).items())
+                               if any((f.target, rec.get(f.name)) in near for f in refs)]
+        return out
+
+    def _changed_around(self, call: Call, state: State, touched: set[Ref]) -> State:
+        """Read the records around the call's own. Those that aren't as
+        believed: changed, new, or None for gone."""
+        used, out = self.io.used, {}
+        try:
+            for typ, rids in self._around(call, state).items():
+                ids = self.io.list(typ)
+                known = state.get(typ, {})
+                for rid in rids + sorted(set(ids) - set(known)):
+                    if (typ, rid) in touched:
+                        continue
+                    rec = self.io.read((typ, rid)) if rid in ids else None
+                    if rec != known.get(rid):
+                        out.setdefault(typ, {})[rid] = rec
+        finally:
+            self.looked += self.io.used - used
+        return out
+
+    def _look_around(self, call: Call, state: State, touched: set[Ref], aside: State, look: tuple):
+        """Read what surrounds the call's records, and remember what it changes
+        or makes there. What changed is added to `aside`. Returns what cut it
+        short, if anything."""
+        seen = touched | {(typ, rid) for typ, recs in aside.items() for rid in recs}
+        try:
+            changed = self._changed_around(call, state, seen)
+        except (BudgetSpent, AdapterError) as e:
+            return e
+        self.looked_at.add(look)
+        for typ, recs in changed.items():
+            aside.setdefault(typ, {}).update(recs)
+            for rid in recs:
+                old = state.get(typ, {}).get(rid)
+                if old is None:
+                    self.makes.setdefault(call.name, set()).add(typ)
+                else:
+                    self._goes_further(call, typ, old)
+        if changed:
+            self.say(f"{call.name} also changes {' and '.join(sorted(changed))} records it doesn't name.")
+        return None
+
     def _tied(self, call: Call, typ: str, rec: dict) -> frozenset[str]:
         """The record's reference fields that name one of the call's arguments."""
         args = dict(call.args)
@@ -427,11 +513,15 @@ class _Mind:
         known[typ] = None if old is None or not ties else old | ties
 
     def _read_further(self, call: Call, before: State, touched: set[Ref]):
-        """Read the records this call is known to change without naming them.
+        """Read the records this call is known to change or make without naming them.
         Returns them (None for one that is gone) and what cut it short, if anything."""
         aside: State = {}
         try:
-            for typ, ties in sorted(self.further[call.name].items()):
+            for typ in sorted(self.makes.get(call.name, ())):
+                for rid in self.io.list(typ):
+                    if rid not in before.get(typ, {}) and (typ, rid) not in touched:
+                        aside.setdefault(typ, {})[rid] = self.io.read((typ, rid))
+            for typ, ties in sorted(self.further.get(call.name, {}).items()):
                 for rid, rec in sorted(before.get(typ, {}).items()):
                     if (typ, rid) not in touched and (ties is None or ties & self._tied(call, typ, rec)):
                         aside.setdefault(typ, {})[rid] = self.io.read((typ, rid))
@@ -449,7 +539,7 @@ class _Mind:
         for k, t in enumerate(ts):
             if first + k in self.cut:
                 continue
-            unsure: dict[Ref, int] = {}
+            unsure = self._new_doubts(ts, k)
             for typ, rid in sorted(t.touched):
                 old, new = t.before.get(typ, {}).get(rid), t.after.get(typ, {}).get(rid)
                 if old is None or old == new:
@@ -466,6 +556,35 @@ class _Mind:
             if unsure:
                 out.append((k, unsure))
         return out
+
+    @staticmethod
+    def _made(t: Transition, out: Outcome) -> list[Ref]:
+        """The records first seen after a call, but for the one it says it made."""
+        refs = [(typ, rid) for typ, rid in t.touched if rid in t.after.get(typ, {})]
+        refs += [(typ, rid) for typ, recs in t.aside.items() for rid, rec in recs.items() if rec is not None]
+        return sorted((typ, rid) for typ, rid in refs
+                      if rid not in t.before.get(typ, {}) and out.created != (typ, rid))
+
+    def _new_doubts(self, ts: list[Transition], k: int) -> dict[Ref, int]:
+        """The records first seen after call `k` that an earlier call of the
+        try may have made: its type wasn't listed since. Each with the first
+        call that may have."""
+        outs, t = self.tries[-1].outcomes, ts[k]
+        by_type: dict[str, list[Ref]] = {}
+        for ref in self._made(t, outs[k]):
+            if ref[1] not in t.aside.get(ref[0], {}):
+                by_type.setdefault(ref[0], []).append(ref)
+        unsure: dict[Ref, int] = {}
+        for typ, refs in by_type.items():
+            listed = [i for i in range(k) if outs[i].created and outs[i].created[0] == typ
+                      or any(r[0] == typ for r in self._made(ts[i], outs[i]))]
+            could = [i for i in range(max(listed, default=-1) + 1, k) if not 400 <= ts[i].code < 500]
+            key = (t.call.name, t.code, typ)
+            if not could:
+                self.own_new[key] = max(self.own_new[key], len(refs))
+            elif len(refs) > self.own_new[key]:
+                unsure |= dict.fromkeys(refs, could[0])
+        return unsure
 
     def _settle(self, first: int) -> bool:
         """Find out which call made each doubtful change of the last try, by
@@ -485,12 +604,17 @@ class _Mind:
                 continue
             self.cut.discard(first + k)
             t = self.transitions[first + k]
+            left: Counter = Counter()
             for typ, rid in unsure:
                 if not any(rid in recs.get(typ, {}) for recs in blamed.values()):
+                    if rid not in t.before.get(typ, {}):
+                        left[t.call.name, t.code, typ] += 1
+                        continue
                     new = t.after.get(typ, {}).get(rid)
                     old = t.before[typ][rid]
                     self.own |= {(t.call.name, t.code, typ, f)
                                  for f in (["(gone)"] if new is None else [f for f in new if new[f] != old.get(f)])}
+            self.own_new |= left  # the most it was seen to make itself
             self._put_right(first, blamed)
         return looked
 
@@ -500,9 +624,13 @@ class _Mind:
         the records it changed, as this try would have read them, or None when
         the system answered another way."""
         ts, outcomes = self.transitions[first:], self.tries[-1].outcomes
-        prev = {ref: ts[k].before[ref[0]][ref[1]] for ref in unsure}
+        prev = {ref: ts[k].before[ref[0]][ref[1]] for ref in unsure if ref[1] in ts[k].before.get(ref[0], {})}
+        new = sorted(ref for ref in unsure if ref not in prev)
+        made = [self._made(ts[i], outcomes[i]) for i in range(k)]
+        ids_of = {typ: set(ts[0].before.get(typ, {})) for typ, _ in new + sum(made, [])}
         ids: dict[Ref, Ref] = {}
         blamed: dict[int, State] = {}
+        fresh: list[tuple[int, Ref]] = []  # the new records, each with the call that made it
         self.io.reset()
         for i in range(k):
             out = self.io.call(self._as_made(ts[i].call, ids))
@@ -510,21 +638,41 @@ class _Mind:
                 return None
             if out.created:
                 ids[outcomes[i].created] = out.created
+                ids_of.get(out.created[0], set()).add(out.created[1])
+            for typ, known in ids_of.items():
+                if 400 <= out.code < 500:
+                    break
+                came = [(typ, rid) for rid in self.io.list(typ) if rid not in known]
+                known |= {rid for _, rid in came}
+                ids |= zip([r for r in made[i] if r[0] == typ], came)
+                for ref, now in zip([r for r in new if r[0] == typ], came[sum(r[0] == typ for r in made[i]):]):
+                    ids[ref] = now
+                    new.remove(ref)
+                    fresh.append((i, ref))
             back = {new: old for old, new in ids.items()}
+            for _, ref in (f for f in fresh if f[0] == i):
+                blamed.setdefault(i, {}).setdefault(ref[0], {})[ref[1]] = self._read_as(ids[ref], ref[0], back)
+                self.makes.setdefault(ts[i].call.name, set()).add(ref[0])
+                self.say(f"It was {ts[i].call.name} that made {ref[0]}#{ref[1]}, not {ts[k].call.name}.")
             for ref, since in unsure.items():
-                if i < since or 400 <= out.code < 500 or prev[ref] is None:
+                if ref not in prev or i < since or 400 <= out.code < 500 or prev[ref] is None:
                     continue
-                rec = self.io.read(ids.get(ref, ref))
-                if rec is not None:
-                    kinds = {f.name: f for f in self.schema.record(ref[0]).fields}
-                    rec = {f: back.get((kinds[f].target, v), (None, v))[1] if f in kinds and kinds[f].kind == "ref"
-                           else v for f, v in rec.items()}
+                rec = self._read_as(ids.get(ref, ref), ref[0], back)
                 if rec != prev[ref]:
                     blamed.setdefault(i, {}).setdefault(ref[0], {})[ref[1]] = rec
                     self._goes_further(ts[i].call, ref[0], prev[ref])
                     self.say(f"It was {ts[i].call.name} that changed {ref[0]}#{ref[1]}, not {ts[k].call.name}.")
                     prev[ref] = rec
         return blamed
+
+    def _read_as(self, ref: Ref, typ: str, back: dict[Ref, Ref]) -> dict | None:
+        """The record, its references told in the ids `back` gives for them."""
+        rec = self.io.read(ref)
+        if rec is None:
+            return None
+        kinds = {f.name: f for f in self.schema.record(typ).fields}
+        return {f: back.get((kinds[f].target, v), (None, v))[1] if f in kinds and kinds[f].kind == "ref" else v
+                for f, v in rec.items()}
 
     def _put_right(self, first: int, blamed: dict[int, State]) -> None:
         """Give each change to the call that made it, and every later call of
@@ -638,7 +786,7 @@ class _Mind:
             if found is None:
                 self.say("Nothing left to find out within reach.")
                 return False
-            if self.io.used >= share:
+            if self.io.used - self.looked >= share:  # looking around takes nothing from learning
                 self.say(f"Learning stops at its share of the budget, {share} calls.")
                 return True
             tg, plan = found
@@ -708,9 +856,13 @@ class _Mind:
             for t in self.transitions[first:]:
                 for typ, recs in t.aside.items():
                     for rid, rec in recs.items():
-                        if rid in t.before.get(typ, {}) and rec != t.before[typ][rid]:
+                        if rid not in t.before.get(typ, {}):
+                            if rec is not None:
+                                self.makes.setdefault(t.call.name, set()).add(typ)
+                        elif rec != t.before[typ][rid]:
                             self._goes_further(t.call, typ, t.before[typ][rid])
         self.recalled = len(self.transitions)
+        self.remembered = {t.call.name for t in self.transitions}
         self.recalled_tries = len(self.tries)
         self.hindsight()
         self.say(f"Recalled {self.recalled} calls in {self.recalled_tries} tries from memory.")
@@ -888,7 +1040,11 @@ class _Mind:
                 continue
             if (b, a) not in made:
                 back += [self._in_order([b, a])]
-            if None in back or not back or not differences(self.world, self.start, a, b, there[0], back[0]):
+            if None in back or not back:
+                continue
+            if self._lost(a, b) or self._lost(b, a):
+                pass  # one step swallows what the other gives: make it once more, too
+            elif not differences(self.world, self.start, a, b, there[0], back[0]):
                 continue
             if len(there) < SEEN:
                 self._in_order([a, b])
@@ -898,6 +1054,9 @@ class _Mind:
             self.hindsight()
             self.say(f"Tried {done} of {len(pairs)} pairs of steps.")
 
+    def _lost(self, a: Call, b: Call) -> bool:
+        return any(call == b for _, call, _, _ in lost(self.schema, self._by_try(), (a, b)))
+
     def orders(self) -> list[Surprise]:
         """What the tries say about two steps in both orders, from this run and
         from memory alike."""
@@ -906,6 +1065,9 @@ class _Mind:
         for text, call, n, other in found(self.world, self.start, by_try):
             at = by_try[n][-1].at_call
             out.append(Surprise("order", call.name, f"{text}; the other order is try {other}", n, at, at))
+        for text, call, n, other in lost(self.schema, by_try):
+            at = by_try[n][-1].at_call
+            out.append(Surprise("order", call.name, f"{text}; alone is try {other}", n, at, at))
         return out
 
     # ----------------------------------------------------------- the result
@@ -938,7 +1100,8 @@ class _Mind:
                            self.io.used, self.io.resets - self.resets0,
                            budget_spent, self.start, stopped, frozenset(self.cut),
                            self.recalled, self.checked, frozenset(self.changed), self.check_calls,
-                           {name: tuple(sorted(types)) for name, types in sorted(self.further.items())})
+                           {name: tuple(sorted(types)) for name, types in sorted(self.further.items())},
+                           {name: tuple(sorted(types)) for name, types in sorted(self.makes.items())})
 
 
 def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), seed: int = 0,
@@ -955,8 +1118,9 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
     The budget is shared in phases: learning starts no new try past 60% of
     it; invented tests may use calls up to 85% (all of it when there are no
     expects to search for, or with `only`); the expect search uses the rest.
-    When learning wasn't cut short, half of what is left goes to making two
-    steps in both orders, and the rest to meeting every target again. When it
+    When learning wasn't cut short, making two steps in both orders gets up to
+    15% of the budget before that search and half of what is left after it,
+    and meeting every target again gets the rest. When it
     was, the pairs come right after it, with up to 15% of the budget, and the
     invented tests get what is left of their share.
     `budget_spent` says learning or the invented tests were cut short; the
@@ -996,6 +1160,10 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
             if spent and only is None and mind.io.used < invent_cap:
                 mind.try_orders(min(invent_cap, mind.io.used + int(max_calls * ORDER_KEPT)))
             mind.invent_tests()
+            if searching and not spent and mind.io.used < max_calls:
+                # the search for broken expects can use up all that is left
+                mind.io.max_calls = max_calls
+                mind.try_orders(min(max_calls, mind.io.used + int(max_calls * ORDER_KEPT)))
         except BudgetSpent:
             spent = True
             say(f"Invented tests stop at their share of the budget, {invent_cap} calls.")

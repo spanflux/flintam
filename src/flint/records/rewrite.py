@@ -31,6 +31,7 @@ from flint.records.experiment import (
 )
 from flint.records.lang import format_effect, format_tests
 from flint.records.observe import Transition, binding, left_to_engine
+from flint.records.orders import reach
 from flint.records.rules import CallRules, Case, Expect, Test, World
 from flint.records.schema import Call, CallSig, Schema, State
 
@@ -324,7 +325,8 @@ def system_sequences(world: World, start: State, dom: Domain, max_depth: int = 3
                      max_states: int = MAX_STATES) -> list[list[Call]]:
     """Short sequences to make on the system itself, shortest first: from each
     state the model reaches, one call for each case of each call (the first
-    call the model decides by that case), the calls the model thinks change
+    call the model decides by that case, on records that belong with those of
+    the calls before it when there is one), the calls the model thinks change
     nothing included. A sequence another one extends is left out, since the
     longer one makes its calls too."""
     out: list[list[Call]] = []
@@ -333,12 +335,20 @@ def system_sequences(world: World, start: State, dom: Domain, max_depth: int = 3
     for depth in range(max_depth):
         nxt = []
         for state, calls in frontier:
-            cases: set[tuple[str, int]] = set()
+            cases: dict[tuple[str, int], tuple[Call, State]] = {}
+            near = {ref for c in calls for ref in reach(c, start, world.schema)}
+            tied: set[tuple[str, int]] = set()
             for call in _moves(world, state, dom):
                 _, new, i = step(world, state, call)
-                if (call.name, i) in cases:
+                key = (call.name, i)
+                if key in tied or key in cases and not near:
                     continue
-                cases.add((call.name, i))
+                if near & set(reach(call, state, world.schema)):
+                    tied.add(key)
+                elif key in cases:
+                    continue
+                cases[key] = (call, new)
+            for call, new in cases.values():
                 seq = calls + [call]
                 key = repr(new)
                 if depth + 1 < max_depth and key not in seen and len(seen) < max_states:

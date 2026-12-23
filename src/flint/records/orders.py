@@ -193,6 +193,63 @@ def order_line(first: Call, second: Call, diff: list[tuple], schema: Schema) -> 
     return f"{a} then {b}: {_side(diff, 2)}; {b} then {a}: {_side(diff, 3)}"
 
 
+def _gains(t: Transition, schema: Schema) -> dict[tuple, int]:
+    """The numbers a call raised on records it doesn't name: (type, id, field) -> by how much."""
+    named = set(reach(t.call, {}, schema))
+    out = {}
+    for typ, rid in t.touched - named:
+        old, new = t.before.get(typ, {}).get(rid), t.after.get(typ, {}).get(rid)
+        if old and new:
+            out |= {(typ, rid, f): new[f] - old[f] for f in new
+                    if type(new[f]) is int and type(old.get(f)) is int and new[f] > old[f]
+                    and any(x.name == f and x.kind == "int" for x in schema.record(typ).fields)}
+    return out
+
+
+def _own_changes(t: Transition, schema: Schema) -> dict[tuple, object]:
+    """What a call changed on the records it names."""
+    return {(typ, rid, f): v for typ, rid in reach(t.call, {}, schema)
+            for f, v in (t.after.get(typ, {}).get(rid) or {}).items()
+            if v != (t.before.get(typ, {}).get(rid) or {}).get(f)}
+
+
+def lost(schema: Schema, by_try: dict[int, list[Transition]],
+         only: tuple[Call, Call] | None = None) -> list[tuple[str, Call, int, int]]:
+    """Two steps where the second does its own part as it does alone, but what
+    it gives another record never arrives: paying after the wallet was closed
+    marks the invoice paid and adds no credit. As (text, the second call, the
+    try that shows it, a try that makes it alone). Seen the same way each time
+    and, without `only`, at least twice."""
+    alone: dict[tuple, list[Transition]] = {}
+    pairs: dict[tuple, list[Transition]] = {}
+    for ts in by_try.values():
+        if 200 <= ts[0].code < 300:
+            alone.setdefault(_same_call(ts[0].call), []).append(ts[0])
+            if len(ts) == 2 and 200 <= ts[1].code < 300 and only in (None, (ts[0].call, ts[1].call)):
+                pairs.setdefault((_same_call(ts[0].call), _same_call(ts[1].call)), []).append(ts[1])
+    out, texts = [], set()
+    for (a, b), after in pairs.items():
+        first = alone.get(b, [])
+        if not first or a == b or only is None and len(after) < SEEN:
+            continue
+        gains, does = _gains(first[0], schema), _own_changes(first[0], schema)
+        if not does or any(_gains(t, schema) != gains or _own_changes(t, schema) != does for t in first) \
+                or any(t.code != first[0].code or _own_changes(t, schema) != does for t in after):
+            continue
+        for (typ, rid, f), n in sorted(gains.items()):
+            was = [(t.before.get(typ, {}).get(rid) or {}).get(f) for t in after]
+            now = [(t.after.get(typ, {}).get(rid) or {}).get(f) for t in after]
+            if None in was or was != now or len(set(was)) > 1:
+                continue
+            one, two = Call(*a), Call(*b)
+            text = (f"{_step_text(one, schema)} then {_step_text(two, schema)}: {typ}.{f} stays {was[0]}; "
+                    f"{_step_text(two, schema)} alone: {typ}.{f} += {n}")
+            if text not in texts:
+                texts.add(text)
+                out.append((text, two, after[0].try_n, first[0].try_n))
+    return out
+
+
 def found(world: World, start: State,
           by_try: dict[int, list[Transition]]) -> list[tuple[str, Call, int, int]]:
     """Each difference the tries show, as (text, the second call, the try that

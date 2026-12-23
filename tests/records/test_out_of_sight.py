@@ -152,11 +152,13 @@ def test_a_change_left_unsettled_when_the_budget_ends_is_not_learned_from():
     the first is looked into, and neither may be blamed for it."""
     steps = [call("move_all", a=1, b=2), call("set_account", t=2, a=2), call("set_target", t=4, a=2)]
     m = mind_with()
+    m.look_share = 0  # only the calls themselves count here
     room = m.io.used
     m._settle = lambda first: False
     m.run_try(steps, whole=True)
     ended = m.io.used - room
     m = mind_with(calls=room + ended + 1)
+    m.look_share = 0
     with pytest.raises(BudgetSpent):
         m.run_try(steps, whole=True)
     assert [t.call.name for t in m.transitions] == [c.name for c in steps]
