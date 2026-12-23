@@ -1,0 +1,64 @@
+-- accounts with money in them: every amount is an open-ended number
+world bank
+
+record user
+  role {boss}
+record account
+  opening int
+  balance int
+  enabled bool
+record transaction
+  kind {income, expense}
+  amount int
+  account -> account
+record transfer
+  amount int
+  source -> account
+  target -> account
+
+call add_income(account a, int amount) as user u
+  case amount < 0 -> 422
+  else            -> 201, a.balance += amount, new transaction(kind=income, amount=amount, account=a)
+
+call add_expense(account a, int amount) as user u
+  case amount < 0 -> 422
+  else            -> 201, a.balance -= amount, new transaction(kind=expense, amount=amount, account=a)
+
+call set_account(transaction t, account a) as user u
+  case t.kind = income -> 200, t.account.balance -= t.amount, a.balance += t.amount, t.account = a
+  else                 -> 200, t.account.balance += t.amount, a.balance -= t.amount, t.account = a
+
+call delete_transaction(transaction t) as user u
+  case t.kind = income -> 204, t.account.balance -= t.amount, delete t
+  else                 -> 204, t.account.balance += t.amount, delete t
+
+call send(account a, account b, int amount) as user u
+  case a = b       -> 422
+  case amount <= 0 -> 422
+  else             -> 201, a.balance -= amount, b.balance += amount, new transfer(amount=amount, source=a, target=b)
+
+call delete_transfer(transfer x) as user u
+  else -> 204, x.source.balance += x.amount, x.target.balance -= x.amount, delete x
+
+call set_opening(account a, int amount) as user u
+  case amount < 0 -> 422
+  else            -> 200, a.balance -= a.opening, a.balance += amount, a.opening = amount
+
+call enable(account a) as user u
+  else -> 200, a.enabled = true
+
+call set_amount(transaction t, int amount) as user u
+  case amount < 0      -> 422
+  case t.kind = income -> 200, t.account.balance -= t.amount, t.account.balance += amount, t.amount = amount
+  else                 -> 200, t.account.balance += t.amount, t.account.balance -= amount, t.amount = amount
+
+call set_transfer_amount(transfer x, int amount) as user u
+  case amount <= 0 -> 422
+  else             -> 200, x.source.balance += x.amount, x.source.balance -= amount, x.target.balance -= x.amount, x.target.balance += amount, x.amount = amount
+
+call set_target(transfer x, account a) as user u
+  case a = x.source -> 422
+  else              -> 200, x.target.balance -= x.amount, a.balance += x.amount, x.target = a
+
+call disable(account a) as user u
+  else -> 200, a.enabled = false

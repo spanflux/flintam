@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from flint.adapters.base import Adapter, AdapterError, BudgetSpent, Counted
 from flint.mind.trace import Trace
 from flint.records.engine import broken, step
-from flint.records.experiment import Target, describe, domain, plan_search, targets
+from flint.records.experiment import Met, Planning, Target, alike, describe, domain, plan_search, targets
 from flint.records.lang import format_case, format_tests
 from flint.records.learn import Learned, learn_call, predicts
 from flint.records.memory import Memory, episode_transitions
@@ -33,10 +33,12 @@ from flint.records.schema import Call, Outcome, Ref, Schema, State
 
 MAX_DEPTH = 6
 MAX_ATTEMPTS = 3  # tries at one target before Flint gives it up
+MAX_ALIKE = 6  # tries at targets that differ only in their numbers (3 is the most a run needed)
 PLAN_STATES = 500  # states one plan may search while learning (reached targets took under 100)
 UNREACHABLE = f"unreachable in {MAX_DEPTH} calls"
 NOT_FOUND = f"not found within {PLAN_STATES} plan states"
 NOT_REACHED = f"not reached in {MAX_ATTEMPTS} tries"
+ASKED_ENOUGH = f"asked {MAX_ALIKE} times with other numbers"
 CHECK_SHARE = 0.60  # a run with memory checks remembered tries up to this share
 LEARN_SHARE = 0.60  # learning starts no new try past this share of the budget
 INVENT_SHARE = 0.85  # invented tests stop here when expects are left to search for
@@ -158,9 +160,12 @@ class _Mind:
         self.broken: set[Expect] = set()  # expects found broken on the system
         self.dropped: list[tuple[str, str]] = []  # added after learning (invented tests)
         self.attempts: Counter = Counter()
+        self.asked: Counter = Counter()  # tries at each kind of question, its numbers left out
         self.unreachable: dict[tuple, tuple[tuple, str]] = {}  # target -> (the world's effects, why)
         self.need = 1  # calls that must meet a target before it is done; 2 in the second pass
         self.flagged: dict[tuple[str, str], int] = {}  # (call, exception case) -> calls made then
+        self.met = Met()
+        self.known: dict[str, tuple[list, Learned]] = {}  # call -> the evidence learned from, and what
         self.world, self.learned = self._learn_all()
         self._flag()
 
@@ -191,10 +196,22 @@ class _Mind:
 
     def _learn_all(self) -> tuple[World, dict[str, Learned]]:
         evidence = self.evidence()
-        self.learned = {s.name: learn_call(s, evidence, self.schema)
+        self.learned = {s.name: self._learn(s.name, evidence)
                         if self.learnable(s.name) else self._kept(s.name)
                         for s in self.schema.calls}
         return self._build(), self.learned
+
+    def _learn(self, name: str, evidence: list[Transition]) -> Learned:
+        """Learn one call, or give what was learned last time when nothing new
+        was seen of it: the rules depend on that call's own transitions only."""
+        own = [(i, t) for i, t in enumerate(evidence) if t.call.name == name]
+        if name in self.known:
+            old, learned = self.known[name]
+            if len(old) == len(own) and all(i == j and a is b for (i, a), (j, b) in zip(old, own)):
+                return learned
+        learned = learn_call(self.schema.call(name), evidence, self.schema)
+        self.known[name] = (own, learned)
+        return learned
 
     def evidence(self) -> list[Transition]:
         """The transitions to learn from: a transition whose read-back the
@@ -209,7 +226,7 @@ class _Mind:
     def relearn(self, name: str) -> None:
         """Relearn one call from all its transitions."""
         if self.learnable(name):
-            self.learned[name] = learn_call(self.schema.call(name), self.evidence(), self.schema)
+            self.learned[name] = self._learn(name, self.evidence())
             self.world = self._build()
             self._flag()
 
@@ -360,6 +377,16 @@ class _Mind:
             state = new_state
         return tr, held
 
+    def drop_unfinished(self) -> None:
+        """Forget a call that was stopped before what it did was read back."""
+        if not self.tries:
+            return
+        last = self.tries[-1]
+        whole = sum(t.try_n == last.n for t in self.transitions)
+        del last.calls[whole:], last.outcomes[whole:]
+        if not last.calls:
+            self.tries.pop()
+
     def _as_made(self, call: Call, ids: dict[Ref, Ref]) -> Call:
         """The call with each record the plan imagined creating replaced by the
         record the service really made: a service picks its own ids, so the
@@ -377,22 +404,26 @@ class _Mind:
         """The first target Flint can plan to. A target found unreachable is
         not planned again until the world's effects change."""
         dom = domain(self.schema, self.transitions, self.world, start=self.start)
-        effects = self.effects()
+        effects, shared = self.effects(), Planning(self.world, dom)
         early = [tg for tg in self.prior if not met(tg, self.transitions, self.schema)]
         for tg in early + self.spread(targets(self.world, self.learned, self.transitions, self.schema,
-                                               need=self.need)):
+                                               need=self.need, met=self.met)):
             key = (tg.call, tg.tests)
             if not self.learnable(tg.call) or self.attempts[key] >= MAX_ATTEMPTS:
                 continue
+            if self.asked[alike(tg)] >= MAX_ALIKE:
+                continue  # an effect no rule can say moves its threshold with every number tried
             if key in self.unreachable and self.unreachable[key][0] == effects:
                 continue
             plan, how = plan_search(self.world, self.start, tg, self.schema, dom, self.rng,
-                                    MAX_DEPTH, PLAN_STATES)
+                                    MAX_DEPTH, PLAN_STATES, shared)
             if plan is None:
                 self.unreachable[key] = (effects, NOT_FOUND if how == "cap" else UNREACHABLE)
                 continue
             self.unreachable.pop(key, None)
             self.attempts[key] += 1
+            if alike(tg) != key:
+                self.asked[alike(tg)] += 1
             return tg, plan
         return None
 
@@ -400,9 +431,9 @@ class _Mind:
         """The targets with the least-tried calls first, keeping calls never
         tried at the front and, for one call, the order of its targets.
         Otherwise the calls first in the schema take the whole learning share
-        before the last are looked at."""
+        before the last are looked at. Follow-ups about amounts come last."""
         made = Counter(t.call.name for t in self.transitions)
-        return sorted(tgs, key=lambda tg: (tg.reason != "untried", made[tg.call]))
+        return sorted(tgs, key=lambda tg: (tg.reason != "untried", tg.reason == "amount", made[tg.call]))
 
     def passed_over(self) -> list[tuple[str, str]]:
         """The targets still open that Flint gave up on or couldn't plan to,
@@ -414,6 +445,8 @@ class _Mind:
                 continue
             if self.attempts[key] >= MAX_ATTEMPTS:
                 out.append((describe(tg), NOT_REACHED))
+            elif self.asked[alike(tg)] >= MAX_ALIKE:
+                out.append((describe(tg), ASKED_ENOUGH))
             elif key in self.unreachable:
                 out.append((describe(tg), self.unreachable[key][1]))
         return out
@@ -727,7 +760,8 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
           trace: Trace | None = None, only: frozenset[str] | None = None,
           keep: World | None = None, memory: Memory | None = None,
           library: Counter | None = None,
-          watch: Callable[[World, int], None] | None = None) -> LearnResult:
+          watch: Callable[[World, int], None] | None = None,
+          keep_stopped: bool = False) -> LearnResult:
     """Learn the rules of the system behind `adapter` within `max_calls` calls
     (calls plus reads). With `only`, targets and relearning are limited to
     those calls, and every other call keeps its rules from `keep`.
@@ -744,7 +778,8 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
 
     When the system fails (an AdapterError: no answer, or an answer the
     adapter can't use), the run ends there and the result keeps what was
-    learned so far, with `stopped` saying why."""
+    learned so far, with `stopped` saying why. With `keep_stopped`, so does a
+    run somebody stops with Ctrl-C, once it has made a try."""
     mind = _Mind(adapter, schema, expects, seed, max_calls, say, trace, only, keep)
     mind.watch = watch
     if library:
@@ -798,6 +833,7 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
             mind.io.max_calls = max_calls
             mind.need = 2
             mind.attempts.clear()
+            mind.asked.clear()
             say("Every target was met once; meeting each again with the budget left.")
             try:
                 mind.explore(max_calls)
@@ -807,5 +843,12 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
     except AdapterError as e:
         stopped = str(e)
         say(f"Stopped early: {stopped}.")
+        mind.hindsight()
+    except KeyboardInterrupt:
+        mind.drop_unfinished()
+        if not keep_stopped or len(mind.tries) == mind.recalled_tries:
+            raise
+        stopped = "you stopped it"
+        say("Stopping: keeping what was learned.")
         mind.hindsight()
     return mind.result(spent, stopped)

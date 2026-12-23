@@ -128,7 +128,8 @@ def _learn_and_write(config: ServiceConfig, schema: Schema, expects, adapter, se
                      max_calls: int, dated: bool, write_if_stopped: bool = True,
                      memory: Memory | None = None, library=None) -> int:
     result = learn(adapter, schema, expects, seed=seed, max_calls=max_calls,
-                   say=lambda s: print(s, flush=True), memory=memory, library=library)
+                   say=lambda s: print(s, flush=True), memory=memory, library=library,
+                   keep_stopped=write_if_stopped)
     rules = config.folder / RULES_NAME
     if result.stopped and not result.tries:
         print(f"\nNothing answered at {config.base}. Start the service first, then run this again. "

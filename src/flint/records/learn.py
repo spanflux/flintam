@@ -61,11 +61,14 @@ from flint.records.observe import (
     values,
 )
 from flint.records.propose import (
+    DIFFERENCE,
+    LESS,
     Change,
     changes,
     effect_key,
     raw_tests,
     set_size,
+    spelled,
     value_key,
 )
 from flint.records.rules import CallRules, Case, Effect, Expect, Test, World
@@ -106,7 +109,7 @@ class _Part:
                 eff = min(s.options, key=effect_key)
                 (fields if s.kind == "field" else rest).append(eff)
         fields.sort(key=lambda e: len(e.target))  # an argument's own fields first
-        return tuple(fields + rest)
+        return tuple(said for e in fields + rest for said in spelled(e))
 
     def outcome(self) -> tuple:
         return (self.code, self.effects())
@@ -168,7 +171,9 @@ class _Call:
             new = v
         else:
             cur = before.get(name) or 0
-            new = cur + (v or 0) if e.kind == "add" else cur - (v or 0)
+            new = cur - (v or 0) if e.kind == "sub" else cur + (v or 0)
+            if e.kind == DIFFERENCE:
+                new -= vals[dict(e.fields)[LESS]] or 0
         return same(new, after[name])
 
     def fit(self, slots: list[Change], k: int) -> list[Change] | None:
@@ -229,9 +234,37 @@ class _Call:
                         break
             else:
                 parts.append(_Part(code, list(self.changes[k]), [k]))
+        parts = self.dissolve(parts)
         for p in parts:
             p.members.sort()
         return parts
+
+    def dissolve(self, parts: list[_Part]) -> list[_Part]:
+        """Calls held together only because a number ended at the same value,
+        or moved as far, go to the groups that explain each of them by the
+        amounts at hand, when there is one for every call."""
+        for p in sorted(parts, key=lambda p: len(p.members)):
+            if len(p.members) < 2 or not any(self.chance(s) for s in p.slots):
+                continue
+            rest = [replace(q, slots=list(q.slots), members=list(q.members)) for q in parts
+                    if q is not p and q.code == p.code and not any(self.chance(s) for s in q.slots)]
+            for k in p.members:
+                for q in rest:
+                    slots = self.fit(q.slots, k)
+                    if slots is not None and not any(self.chance(s) for s in slots):
+                        q.slots = slots
+                        q.members.append(k)
+                        break
+                else:
+                    break
+            else:
+                kept = {q.members[0]: q for q in rest}
+                parts = [kept.get(q.members[0], q) for q in parts if q is not p]
+        return parts
+
+    def chance(self, s: Change) -> bool:
+        """A number set to, or moved by, one constant, and nothing else explains it."""
+        return s.kind == "field" and all(type(e.value) is int for e in s.options)
 
     # ------------------------------------------------------------------ tests
 

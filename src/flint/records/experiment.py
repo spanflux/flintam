@@ -13,7 +13,8 @@ from __future__ import annotations
 import heapq
 import itertools
 import random
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
 from flint.effort import Effort
@@ -29,15 +30,17 @@ from flint.records.observe import (
     linked,
     same,
 )
-from flint.records.rules import Test, World
+from flint.records.rules import Case, Test, World
 from flint.records.schema import Call, CallSig, Path, Schema, State, Value
 
 MAX_STATES = 20_000  # states one plan may add to its search
 MAX_BINDINGS = 5_000  # argument choices weighed for the target call
+KEPT_STATES = 20_000  # states searches share before they start over
+NO_RECORDS: dict = {}
 MAX_VALUE_TARGETS = 6  # per case, to tell an effect's explanations apart
 PAST_GATES = True  # value targets also negate the earlier one-test refusals
 
-REASONS = ("untried", "shape", "value", "disagree", "boundary", "rewrite", "expect", "order")
+REASONS = ("untried", "shape", "value", "disagree", "boundary", "amount", "rewrite", "expect", "order")
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,12 @@ def describe(target: Target) -> str:
     if not target.tests:
         return target.call
     return f"{target.call} when {format_tests(target.tests)}"
+
+
+def alike(target: Target) -> tuple:
+    """The target with its numbers left out: `amount = 49` and `amount = 50`
+    ask the same kind of question."""
+    return target.call, tuple(replace(t, right="number") if type(t.right) is int else t for t in target.tests)
 
 
 @lru_cache(maxsize=256)
@@ -266,8 +275,67 @@ def _value_targets(name: str, ld: Learned, sig: CallSig, schema: Schema,
     return out
 
 
+def _shows(case: Case, by_path: dict[Path, PathInfo]) -> tuple[Test, ...]:
+    """Tests under which every amount the case moves is something, and goes
+    somewhere new. Nothing moved, or moved where it was, fits any rule.
+    Empty when the case moves no amount."""
+    steps = [e for e in case.effects if e.kind in ("add", "sub") and isinstance(e.value, tuple)]
+    out: list[Test] = []
+    for e in steps:
+        less = [o.value for o in steps if o.kind == "sub" and o.target == e.target]
+        if e.kind == "add" and less:
+            out.append(Test(e.value, "!=", less[0]))  # a new amount less the old one
+        elif e.kind == "add" or not any(o.kind == "add" and o.target == e.target for o in steps):
+            out.append(Test(e.value, "!=", 0))
+            if e.kind == "add":
+                out.append(Test(e.target, "!=", 0))  # added to nothing, it looks the same as set
+    if out:
+        out += [Test(e.target, "!=", e.value) for e in case.effects
+                if e.kind == "set" and isinstance(e.value, tuple)
+                and e.target in by_path and by_path[e.target].kind == "ref"]
+    return tuple(dict.fromkeys(out))
+
+
+def _past(earlier: tuple[Case, ...], tests: tuple[Test, ...], sig: CallSig, schema: Schema) -> tuple[Test, ...]:
+    """The tests, with one test of each earlier case turned around, so that
+    none of those cases decides the call first."""
+    by_path = {pi.path: pi for pi in _catalog(sig, schema)}
+    for case in earlier:
+        if contradictory(tests + case.tests, sig, schema):
+            continue
+        turned = [n for n in (_negate(t, by_path) for t in reversed(case.tests)) if n is not None]
+        if any(n in tests for n in turned):
+            continue
+        tests += next(((n,) for n in turned if not contradictory(tests + (n,), sig, schema)), ())
+    return tests
+
+
+class Met:
+    """How many calls met each target, kept between looks at growing evidence:
+    only the calls made since the last look are weighed again."""
+
+    def __init__(self):
+        self._from: dict[str, list[Transition]] = {}  # call -> the evidence counted
+        self._counts: dict[str, dict[tuple[Test, ...], tuple[int, int]]] = {}  # -> tests -> (looked at, met)
+
+    def look(self, name: str, evidence: list[Transition]) -> None:
+        old = self._from.get(name, [])
+        if len(old) > len(evidence) or any(a is not b for a, b in zip(old, evidence)):
+            self._counts.pop(name, None)  # some of it was set aside
+        self._from[name] = evidence
+
+    def reached(self, tests: tuple[Test, ...], need: int, sig: CallSig, schema: Schema,
+                tried: list[tuple[dict, State]]) -> bool:
+        counts = self._counts.setdefault(sig.name, {})
+        at, met = counts.get(tests, (0, 0))
+        for bind, before in tried[at:]:
+            met += all(holds(x, bind, before, sig, schema) for x in tests)
+        counts[tests] = (len(tried), met)
+        return met >= need
+
+
 def targets(world: World, learned: dict[str, Learned], transitions: list[Transition],
-            schema: Schema, need: int = 1) -> list[Target]:
+            schema: Schema, need: int = 1, met: Met | None = None) -> list[Target]:
     """Experiments still worth making, in order: calls never tried; values
     never seen (each word or bool of a path, a reference field none or not,
     an argument below, at and above each other number, each word or bool
@@ -276,17 +344,22 @@ def targets(world: World, learned: dict[str, Learned], transitions: list[Transit
     between a case and its alternatives; the two sides of each numeric test.
     A target `need` earlier calls already met is left out (one, unless a second pass
     asks for two), and so is one whose
-    tests can't hold together."""
+    tests can't hold together. `met` keeps the counting of earlier looks."""
+    met = met or Met()
     tried: dict[str, list[tuple[dict, State]]] = {sig.name: [] for sig in schema.calls}
+    evidence: dict[str, list[Transition]] = {sig.name: [] for sig in schema.calls}
     for t in transitions:
         sig = schema.call(t.call.name)
         if not left_to_engine(sig, t):
             tried[sig.name].append((binding(sig, t.call), t.before))
+            evidence[sig.name].append(t)
+    for name, seen in evidence.items():
+        met.look(name, seen)
 
     def worked(name: str) -> bool:
         return any(t.call.name == name and 200 <= t.code < 300 for t in transitions)
 
-    untried, values, disagree, boundary, deeper = [], [], [], [], []
+    untried, values, disagree, boundary, moves, deeper = [], [], [], [], [], []
     for sig in schema.calls:
         name = sig.name
         if not tried[name]:
@@ -340,6 +413,14 @@ def targets(world: World, learned: dict[str, Learned], transitions: list[Transit
             # zero, numbers against each other, and flags against fields, inside the case:
             # a case like "staff only" hides them when only refused calls met them
             values += [Target(name, case.tests + (e,), "value") for e in edges if e not in case.tests]
+        for i, case in enumerate(cases):  # each word again where the amounts the case moves can be seen to move
+            shows = _shows(case, by_path)
+            for pi in cat:
+                if not shows or pi.kind != "word" or len(pi.path) != 2:
+                    continue
+                for v in pi.words:
+                    asked = tuple(dict.fromkeys(case.tests + (Test(pi.path, "=", v),) + shows))
+                    moves.append(Target(name, _past(cases[:i], asked, sig, schema), "amount"))
         if PAST_GATES:
             # each value again as a call the one-test refusals let through: a gate
             # like "not yours -> 403" hides what the call does with the value
@@ -396,7 +477,7 @@ def targets(world: World, learned: dict[str, Learned], transitions: list[Transit
                 boundary += [Target(name, rest + (s,), "boundary") for s in sides]
 
     out, keys = [], set()
-    for tg in untried + values + disagree + boundary + deeper:
+    for tg in untried + values + disagree + boundary + moves + deeper:
         key = (tg.call, tg.tests)
         if key in keys:
             continue
@@ -404,9 +485,7 @@ def targets(world: World, learned: dict[str, Learned], transitions: list[Transit
         sig = schema.call(tg.call)
         if tg.tests and contradictory(tg.tests, sig, schema):
             continue
-        if tg.reason != "untried" and sum(
-                all(holds(x, bind, before, sig, schema) for x in tg.tests)
-                for bind, before in tried[tg.call]) >= need:
+        if tg.reason != "untried" and met.reached(tg.tests, need, sig, schema, tried[tg.call]):
             continue
         out.append(tg)
     return out
@@ -443,17 +522,115 @@ def _make(sig: CallSig, bind: dict[str, Value]) -> Call:
                 bind.get(sig.caller) if sig.caller else None)
 
 
-def _missing(tests: tuple[Test, ...], sig: CallSig, roots: list[str], state: State,
-             dom: Domain, schema: Schema) -> int:
-    """Tests not holding for the best choice of the arguments they name."""
-    best = len(tests)
-    for bind in _bindings(sig, roots, state, dom):
+@lru_cache(maxsize=4096)
+def _groups(tests: tuple[Test, ...], sig: CallSig) -> tuple[tuple[tuple[str, ...], tuple[Test, ...]], ...]:
+    """The tests split so that no two groups name the same argument: (names, tests)
+    each. The best choice for one group doesn't depend on the others."""
+    names = set(_names(sig))
+    groups: list[tuple[set[str], list[Test]]] = []
+    for t in tests:
+        named = {path[0] for path in (t.left, t.right) if isinstance(path, tuple)} & names
+        kept, own = [], [t]
+        for other, theirs in groups:
+            if other & named:
+                named |= other
+                own = theirs + own
+            else:
+                kept.append((other, theirs))
+        groups = kept + [(named, own)]
+    return tuple((tuple(sorted(n)), tuple(ts)) for n, ts in groups)
+
+
+@lru_cache(maxsize=4096)
+def _tables(tests: tuple[Test, ...], sig: CallSig, names: tuple[str, ...], schema: Schema) -> tuple[str, ...]:
+    """The record types the best choice for a group depends on."""
+    types = {p.type for p in sig.params if p.kind == "record" and p.name in names}
+    if sig.caller in names:
+        types.add("user")
+    for t in tests:
+        for path in (t.left, t.right):
+            if isinstance(path, tuple):
+                types.update(_reads(path, sig, schema)[1])
+    return tuple(sorted(types))
+
+
+def _fewest(tests: tuple[Test, ...], sig: CallSig, names: tuple[str, ...], state: State,
+            dom: Domain, schema: Schema) -> int | None:
+    """Tests not holding for the best choice of `names`; None when there is no choice."""
+    best = None
+    for bind in _bindings(sig, names, state, dom):
         miss = sum(not holds(t, bind, state, sig, schema) for t in tests)
-        if miss < best:
+        if best is None or miss < best:
             best = miss
             if not best:
                 break
     return best
+
+
+class Planning:
+    """What the plans of one moment share: the states the learned model reaches,
+    and how far each is from tests already asked about. It holds for one world
+    and one domain only."""
+
+    def __init__(self, world: World, dom: Domain):
+        self.world, self.dom, self.schema = world, dom, world.schema
+        self._empty()
+
+    def _empty(self) -> None:
+        self.ids: dict[tuple, int] = {}  # a state, as its tables' numbers -> its number
+        self._next: dict[int, tuple[list, Iterator]] = {}
+        self._fewest: dict[tuple, int | None] = {}
+        self._texts: dict[str, int] = {}  # a table's text -> its number
+        self._tables: dict[int, tuple[dict, int]] = {}  # a table's id -> the table (kept alive), its number
+
+    def trim(self) -> None:
+        """Start over when full. Called between searches, never during one."""
+        if len(self.ids) > KEPT_STATES:
+            self._empty()
+
+    def number(self, state: State) -> int:
+        return self.ids.setdefault(tuple((typ, self._table(recs)) for typ, recs in state.items()), len(self.ids))
+
+    def _table(self, recs: dict) -> int:
+        """The number of one type's records. A step shares the tables it leaves
+        alone, so most were numbered before."""
+        known = self._tables.get(id(recs))
+        if known is None:
+            # equal text means equal records; they stay in id order
+            known = self._tables[id(recs)] = (recs, self._texts.setdefault(repr(recs), len(self._texts)))
+        return known[1]
+
+    def _made(self, state: State):
+        for call in _moves(self.world, state, self.dom):
+            _, new, _ = step(self.world, state, call)
+            if new is not state:
+                yield call, new, self.number(new)
+
+    def after(self, n: int, state: State):
+        """Every call that changes the state numbered `n`: the call, the state it
+        leaves and that one's number. Worked out as far as somebody asks."""
+        done, more = self._next.setdefault(n, ([], self._made(state)))
+        i = 0
+        while True:
+            if i == len(done):
+                item = next(more, None)
+                if item is None:
+                    return
+                done.append(item)
+            yield done[i]
+            i += 1
+
+    def missing(self, tests: tuple[Test, ...], sig: CallSig, state: State) -> int:
+        total = 0
+        for names, own in _groups(tests, sig):
+            key = (sig.name, own, *(self._table(state.get(typ, NO_RECORDS))
+                                    for typ in _tables(own, sig, names, self.schema)))
+            if key not in self._fewest:
+                self._fewest[key] = _fewest(own, sig, names, state, self.dom, self.schema)
+            if self._fewest[key] is None:
+                return len(tests)
+            total += self._fewest[key]
+        return total
 
 
 def _final(target: Target, sig: CallSig, roots: list[str], state: State, schema: Schema,
@@ -568,10 +745,13 @@ def plan_to(world: World, start: State, target: Target, schema: Schema, dom: Dom
 
 def plan_search(world: World, start: State, target: Target, schema: Schema, dom: Domain,
                 rng: random.Random, max_depth: int = 6,
-                max_states: int = MAX_STATES) -> tuple[list[Call] | None, str]:
+                max_states: int = MAX_STATES,
+                shared: Planning | None = None) -> tuple[list[Call] | None, str]:
     """`plan_to` with how the search ended: `found`, `exhausted` (no plan of
     at most `max_depth` calls exists in the model: the search ran out, or the
-    tests can never hold) or `cap` (stopped at `max_states`)."""
+    tests can never hold) or `cap` (stopped at `max_states`). `shared` keeps
+    what several searches of the same world and domain have in common; the
+    plans are the same without it."""
     max_states = min(max_states, MAX_STATES)
     sig = schema.call(target.call)
     if contradictory(target.tests, sig, schema):
@@ -579,14 +759,17 @@ def plan_search(world: World, start: State, target: Target, schema: Schema, dom:
     roots = [n for n in _names(sig)
              if any(t.left[0] == n or (isinstance(t.right, tuple) and t.right[0] == n)
                     for t in target.tests)]
-    first = _missing(target.tests, sig, roots, start, dom, schema)
+    shared = shared or Planning(world, dom)
+    shared.trim()
+    at = shared.number(start)
+    first = shared.missing(target.tests, sig, start)
     if first and _frozen(target.tests, sig, world):
         return None, "exhausted"
-    frontier = [(first, 0, 0, start, [])]
-    seen = {repr(start)}  # equal text means equal states; records stay in id order
+    frontier = [(first, 0, 0, at, start, [])]
+    seen = {at}
     added = 0
     while frontier:
-        miss, depth, _, state, calls = heapq.heappop(frontier)
+        miss, depth, _, at, state, calls = heapq.heappop(frontier)
         if miss == 0:
             last = _final(target, sig, roots, state, schema, dom, rng)
             if last is not None:
@@ -594,18 +777,14 @@ def plan_search(world: World, start: State, target: Target, schema: Schema, dom:
             continue
         if depth >= max_depth - 1:
             continue
-        for call in _moves(world, state, dom):
-            _, new, _ = step(world, state, call)
-            if new is state:
+        for call, new, to in shared.after(at, state):
+            if to in seen:
                 continue
-            key = repr(new)
-            if key in seen:
-                continue
-            seen.add(key)
+            seen.add(to)
             added += 1
             Effort.states += 1
             if added > max_states:
                 return None, "cap"
-            m = _missing(target.tests, sig, roots, new, dom, schema)
-            heapq.heappush(frontier, (m, depth + 1, added, new, calls + [call]))
+            m = shared.missing(target.tests, sig, new)
+            heapq.heappush(frontier, (m, depth + 1, added, to, new, calls + [call]))
     return None, "exhausted"

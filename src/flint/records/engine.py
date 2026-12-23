@@ -93,16 +93,25 @@ def _operand(v, bind, state, sig, schema):
     return v
 
 
+def _own(old: State, new: State, typ: str) -> dict:
+    """The records of a type in `new`, copied from the old state the first time one changes."""
+    recs = new.get(typ)
+    if recs is None or recs is old.get(typ):
+        recs = new[typ] = dict(recs or {})
+    return recs
+
+
 def _apply(effect: Effect, bind, old: State, new: State, sig: CallSig, schema: Schema):
-    """Apply one effect to the copy; paths and right sides read the old state."""
+    """Apply one effect to the new state; paths and right sides read the old one."""
     if effect.kind == "delete":
         rid = bind.get(effect.target[0])
         typ = _root_type(effect.target[0], sig, old)
         if typ is not None:
-            new.get(typ, {}).pop(rid, None)
+            if rid in new.get(typ, {}):
+                _own(old, new, typ).pop(rid)
         return None
     if effect.kind == "new":
-        recs = new.setdefault(effect.type, {})
+        recs = _own(old, new, effect.type)
         rid = max(recs, default=0) + 1
         values = {f.name: None for f in schema.record(effect.type).fields}
         for name, v in effect.fields:
@@ -116,6 +125,8 @@ def _apply(effect: Effect, bind, old: State, new: State, sig: CallSig, schema: S
     rec = new.get(typ, {}).get(rid)
     if rec is None:
         return None
+    if rec is old.get(typ, {}).get(rid):
+        rec = _own(old, new, typ)[rid] = dict(rec)
     v = _operand(effect.value, bind, old, sig, schema)
     if effect.kind == "set":
         rec[name] = v
@@ -126,13 +137,10 @@ def _apply(effect: Effect, bind, old: State, new: State, sig: CallSig, schema: S
     return None
 
 
-def copy_state(state: State) -> State:
-    """A copy deep enough to change: field values are plain values."""
-    return {typ: {rid: dict(rec) for rid, rec in recs.items()} for typ, recs in state.items()}
-
-
 def step(world: World, state: State, call: Call) -> tuple[Outcome, State, int]:
-    """Run one call. Returns the outcome, the new state and the deciding case index."""
+    """Run one call. Returns the outcome, the new state and the deciding case index.
+    The new state shares every record the call left alone with the old one, so
+    neither may be changed in place."""
     sig = world.schema.call(call.name)
     bind: dict[str, Value] = dict(call.args)
     if sig.caller:
@@ -145,7 +153,7 @@ def step(world: World, state: State, call: Call) -> tuple[Outcome, State, int]:
     for i, case in enumerate(world.rules(call.name).cases):
         Effort.cases += 1
         if all(holds(t, bind, state, sig, world.schema) for t in case.tests):
-            new = copy_state(state)
+            new = dict(state)
             created = None
             for eff in case.effects:
                 made = _apply(eff, bind, state, new, sig, world.schema)

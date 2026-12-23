@@ -283,3 +283,35 @@ def test_learning_spreads_its_tries_over_every_call():
                        max_calls=1000)
         found += any(x.kind == "crash" and x.call == "claim" for x in result.surprises)
     assert found == 3
+
+
+class StoppedAt(FailingAt):
+    """The person at the keyboard presses Ctrl-C at the `at`-th call or read."""
+
+    def _maybe_fail(self, what):
+        if what in self.on and self.calls_made + 1 >= self.at:
+            raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("on", [("call",), ("read",)])
+def test_a_run_stopped_by_hand_keeps_what_was_learned(on):
+    world = parse(SHOP)
+    result = learn(StoppedAt(world, START, at=60, on=on), world.schema, seed=0, max_calls=800, keep_stopped=True)
+    assert result.stopped == "you stopped it"
+    assert result.transitions and any(len(r.cases) > 1 for r in result.world.calls)
+    # every call kept has its outcome and what it did
+    for t in result.tries:
+        assert t.calls and len(t.calls) == len(t.outcomes)
+        assert len(t.calls) == sum(x.try_n == t.n for x in result.transitions)
+
+
+def test_a_run_stopped_by_hand_ends_at_once_unless_asked_to_keep():
+    world = parse(SHOP)
+    with pytest.raises(KeyboardInterrupt):
+        learn(StoppedAt(world, START, at=60), world.schema, seed=0, max_calls=800)
+
+
+def test_a_run_stopped_by_hand_before_any_try_has_nothing_to_keep():
+    world = parse(SHOP)
+    with pytest.raises(KeyboardInterrupt):
+        learn(StoppedAt(world, START, at=2), world.schema, seed=0, max_calls=800, keep_stopped=True)

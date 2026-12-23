@@ -1,9 +1,9 @@
 """Candidate effects and tests for the learner.
 
 Effects explain what one call changed: each changed field as a constant, a
-copy of an argument or field, or a step by a constant or by an argument or
-field; a created record as `new TYPE(...)` with each field explained the same
-way; a deleted record as `delete ARG`. Tests are the conditions a case could
+copy of an argument or field, a step by a constant or by an argument or
+field, or by one amount less another; a created record as `new TYPE(...)`
+with each field explained the same way; a deleted record as `delete ARG`. Tests are the conditions a case could
 use: a field at the values seen, a set of them, `is none`, comparisons with
 another argument or field of the same kind, and thresholds between the
 numbers seen.
@@ -29,6 +29,7 @@ from flint.records.schema import CallSig, Path, Schema, Value
 
 MAX_TESTS = 300  # candidate tests per group, in order
 MAX_THRESHOLDS = 6  # per number path and operator
+DIFFERENCE, LESS = "difference", "less"  # inside the learner only: `+= a, -= b` as one explanation
 MAX_NEW = 64  # whole `new` effects listed by effect_candidates
 
 
@@ -69,6 +70,12 @@ def _field_change(cat, vals, target: Path, kind: str, ref_type, old: Value, new:
             opts.add(Effect(op, target, abs(delta)))
             for src in _sources(cat, vals, "int", None, abs(delta), target):
                 opts.add(Effect(op, target, src))
+            # a new amount less the old one: one of the two is an argument of the call
+            ints = [pi.path for pi in cat if pi.kind == "int" and pi.path != target
+                    and type(vals[pi.path]) is int]
+            opts.update(Effect(DIFFERENCE, target, a, fields=((LESS, b),))
+                        for a, b in itertools.permutations(ints, 2)
+                        if 1 in (len(a), len(b)) and vals[a] - vals[b] == delta)
     return opts
 
 
@@ -123,8 +130,16 @@ def value_key(v) -> tuple:
 
 def effect_key(e: Effect) -> tuple:
     """Preference among effects for one change: the shortest target, a step
-    before a plain set, then `value_key`."""
-    return (len(e.target), 0 if e.kind in ("add", "sub") else 1, value_key(e.value), repr(e))
+    before a plain set before a difference, then `value_key`."""
+    order = {"add": 0, "sub": 0, DIFFERENCE: 2}.get(e.kind, 1)
+    return (len(e.target), order, value_key(e.value), repr(e))
+
+
+def spelled(e: Effect) -> tuple[Effect, ...]:
+    """The effect as the rule language says it: a difference is two steps."""
+    if e.kind != DIFFERENCE:
+        return (e,)
+    return Effect("add", e.target, e.value), Effect("sub", e.target, dict(e.fields)[LESS])
 
 
 def effect_candidates(t: Transition, sig: CallSig, schema: Schema) -> list[frozenset[Effect]]:

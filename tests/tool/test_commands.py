@@ -443,3 +443,25 @@ def test_every_option_says_what_it_does(monkeypatch):
                 missing.append(" ".join(path + [a.option_strings[0] if a.option_strings else a.dest]))
     walk(seen["parser"], ["flint"])
     assert missing == [], "\n".join(missing)
+
+
+def test_cli_learn_stopped_by_hand_still_writes_files(served, tmp_path, capsys, monkeypatch):
+    from flint.adapters.http import HttpAdapter
+    real, made = HttpAdapter.call, []
+
+    def call(self, c):
+        made.append(c)
+        if len(made) > 30:
+            raise KeyboardInterrupt
+        return real(self, c)
+
+    monkeypatch.setattr(HttpAdapter, "call", call)
+    folder = service_folder(tmp_path, served().url)
+    assert main(["learn", str(folder), "--max-calls", "300", "--local"]) == 1
+    assert "Stopped early: you stopped it. The rules file holds what was learned before it." in capsys.readouterr().out
+    assert "-- stopped early: you stopped it" in (folder / "behaviour.flint").read_text()
+    tries = read_evidence(folder / "behaviour.evidence.jsonl")
+    assert sum(len(t.calls) for t in tries) == 30
+    monkeypatch.setattr(HttpAdapter, "call", real)  # the next run starts from it
+    assert main(["learn", str(folder), "--max-calls", "300", "--local"]) == 0
+    assert "Recalled 30 calls" in capsys.readouterr().out

@@ -214,3 +214,30 @@ def test_sample_service_rules_run(name):
     assert all(code < 500 for code in codes)
     assert broken(w, st) == []
     assert 201 in codes or 200 in codes
+
+
+def test_a_step_copies_only_what_it_changes():
+    world = parse("""world w
+record user
+  role {boss}
+record box
+  size int
+record lid
+  size int
+call grow(box b) as user u
+  case b.size < 3 -> 200, b.size += 1
+  else            -> 409
+call drop(box b) as user u
+  else -> 204, delete b
+call add(lid l) as user u
+  else -> 201, new box(size=l.size)
+""")
+    start = {"user": {1: {"role": "boss"}}, "box": {1: {"size": 1}, 2: {"size": 3}}, "lid": {1: {"size": 9}}}
+    kept = copy.deepcopy(start)
+    for name, arg, i, boxes in (("grow", "b", 1, {1: {"size": 2}, 2: {"size": 3}}), ("grow", "b", 2, start["box"]),
+                                ("drop", "b", 1, {2: {"size": 3}}),
+                                ("add", "l", 1, {1: {"size": 1}, 2: {"size": 3}, 3: {"size": 9}})):
+        _, new, _ = step(world, start, Call(name, ((arg, i),), caller=1))
+        assert start == kept and new["box"] == boxes
+        assert new["lid"] is start["lid"] and new["user"] is start["user"]
+        assert new["box"].get(2) is start["box"][2]
