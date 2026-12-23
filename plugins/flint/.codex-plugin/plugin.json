@@ -1,6 +1,6 @@
 {
   "name": "flint",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "FlintAM learns how a service behaves by trying it in a sandbox, and shows what a change would do.",
   "author": {
     "name": "Spanflux LLC",

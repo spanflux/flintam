@@ -120,7 +120,7 @@ uv run flint what-if --depth 3 "cancel: case o.status = shipped -> 200, o.status
 ```
 
 ```
-Learned 24 cases for 8 calls from 930 calls in 191 tries.
+Learned 24 cases for 8 calls from 1000 calls in 201 tries.
 Surprises:
   crash      pay: case o.customer = u -> 500 (2 calls) (try 89). Rerun: flint replay 89
   crash      refund: case u.role = staff -> 500 (3 calls) (try 71). Rerun: flint replay 71

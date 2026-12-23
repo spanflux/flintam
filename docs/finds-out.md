@@ -47,7 +47,7 @@ Try 160 (expect): the model breaks expect product.stock >= 0 with create_order.
 Broken: expect product.stock >= 0: create_order.
 ...
 
-Learned 24 cases for 8 calls from 930 calls in 191 tries.
+Learned 24 cases for 8 calls from 1000 calls in 201 tries.
 Surprises:
   crash      pay: case o.customer = u -> 500 (2 calls) (try 89). Rerun: flint replay 89
   crash      refund: case u.role = staff -> 500 (3 calls) (try 71). Rerun: flint replay 71
@@ -62,14 +62,14 @@ Read the surprises first. Two calls crash the shop with a server error, and two 
 ```
 call refund(order o) as user u
   case o.status = paid and u.role = staff       -> 200, o.status = refunded, o.product.stock += o.items
-      -- seen in tries 53, 72, 73, 74, 75, 76, 93, 97, 100, 101, 103, 106, 110, 113, 133, 143, 149, 150, 157, 170, 177, 178, 185, 186, 188, 189, 191 (27 calls). Rerun: flint replay 53
+      -- seen in tries 53, 72, 73, 74, 75, 76, 93, 97, 100, 101, 103, 106, 110, 113, 133, 143, 149, 150, 157, 164, 165, 172, 173, 174, 187, 194, 195, 201 (28 calls). Rerun: flint replay 53
   case u.role = staff and o.status != cancelled -> 409
-      -- seen in tries 12, 35, 69, 106, 112, 151, 154, 157 (8 calls). Rerun: flint replay 12
+      -- seen in tries 12, 35, 69, 106, 112, 151, 154, 157, 167 (9 calls). Rerun: flint replay 12
   case u.role = staff                           -> 500
       -- seen in tries 71, 155, 156 (3 calls). Rerun: flint replay 71
       -- surprise: crash. Rerun: flint replay 71
   else                                          -> 403
-      -- seen in tries 11, 25, 26, 49, 51, 70, 76, 99, 152, 153, 190, 191 (12 calls). Rerun: flint replay 11
+      -- seen in tries 11, 25, 26, 49, 51, 70, 76, 99, 152, 153 (10 calls). Rerun: flint replay 11
 ```
 
 Read it from the top: staff can refund a paid order, which puts its items back in stock; staff get 409 on any other order, except a cancelled one, where the shop crashes; everyone else gets 403. Ask FlintAM why the crash happens:
@@ -126,11 +126,12 @@ Everything is seeded and budgeted by calls, so the same seed against the same sy
 
 The rules are written in the records dialect of FlintAM's [rule language](rule-language.md#the-records-dialect), so `what-if` and `diff` can read them back, and you can edit a copy by hand. The header names the seed; the date is left out unless you pass `--date`, so a rerun gives the same file byte for byte.
 
-Surprises come in three kinds:
+Surprises come in four kinds:
 
 - `crash`: the system answered with a server error (5xx).
 - `exception`: a case that breaks the system's own pattern, kept narrow because a handful of calls need it, such as a call that returns 409 for every shipped order except one with a coupon.
 - `broken`: a sequence of calls that breaks one of your `expect` lines.
+- `order`: two steps that both work but end differently depending on which comes first, such as a document that completes when a person is removed before the last signature, but stays pending when they are removed after it. FlintAM looks for these with the calls left after learning, so a small `--max-calls` may not reach them.
 
 Exceptions are often the most interesting thing in the file, because no error code marks them. Read each one as a question: is this what the system should do?
 
@@ -170,7 +171,7 @@ uv run flint diff
 ```
 
 ```
-3 of 191 recorded tries no longer match (tries 71, 155, 156).
+3 of 201 recorded tries no longer match (tries 71, 155, 156).
 Changed rules:
   refund
     was  case u.role = staff -> 500
@@ -183,7 +184,7 @@ In GitHub Actions, the FlintAM diff action does this on every pull request. It s
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: spanflux/flintam@v0.1.4
+- uses: spanflux/flintam@v0.1.5
   with:
     start: python app.py --port 8000
     ready-url: http://127.0.0.1:8000/users
@@ -222,7 +223,7 @@ flint learn http://localhost:8000 --spec src/flint/bench/services/shop/openapi.j
 Found the OpenAPI document at src/flint/bench/services/shop/openapi.json: 15 paths, 8 calls FlintAM can make.
 Wrote flint-shop/flint.toml and schema.flint; edit them to change what FlintAM tries. Learning shop now.
 ...
-Learned 24 cases for 8 calls from 921 calls in 189 tries.
+Learned 24 cases for 8 calls from 1000 calls in 201 tries.
 ```
 
 Without `--spec`, FlintAM looks for the description at the usual paths (`/openapi.json`, `/swagger.json`, `/v3/api-docs` and others). If your service doesn't serve one, save it as JSON and pass it with `--spec`, as here; YAML works too when PyYAML is installed. The reset is a call, a method and a path (`"POST /__reset"`), or else a command FlintAM runs as written. A service that needs a login takes `--token-env SHOP_TOKEN`, the name of an environment variable holding a token. The next time, `flint learn flint-shop` starts from the files FlintAM wrote.
