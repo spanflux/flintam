@@ -10,7 +10,7 @@ argument's field (`o.status`), or one step through a reference
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from flint.records.engine import value_of
 from flint.records.schema import Call, CallSig, Path, Ref, Schema, State, Value
@@ -25,6 +25,23 @@ class Transition:
     touched: frozenset[Ref]
     try_n: int
     at_call: int  # the adapter's calls_made when the call was sent
+    # records the call does not name, read because it is known to change such ones (None when
+    # gone). They keep the belief right; no rule can say them, so none is learned from them.
+    aside: dict = field(default_factory=dict)
+
+
+def left_by(t: Transition) -> State:
+    """The believed state after the call: the records read back, and those
+    read aside, replace their old values, and records found gone are dropped."""
+    new = {typ: dict(recs) for typ, recs in t.before.items()}
+    read = [(typ, rid, t.after.get(typ, {}).get(rid)) for typ, rid in t.touched]
+    read += [(typ, rid, rec) for typ, recs in t.aside.items() for rid, rec in recs.items()]
+    for typ, rid, rec in read:
+        if rec is None:
+            new.get(typ, {}).pop(rid, None)
+        else:
+            new.setdefault(typ, {})[rid] = dict(rec)
+    return new
 
 
 @dataclass(frozen=True)

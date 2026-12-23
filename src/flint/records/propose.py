@@ -2,7 +2,7 @@
 
 Effects explain what one call changed: each changed field as a constant, a
 copy of an argument or field, a step by a constant or by an argument or
-field, or by one amount less another; a created record as `new TYPE(...)`
+field, by one amount less another, or by the same amount twice; a created record as `new TYPE(...)`
 with each field explained the same way; a deleted record as `delete ARG`. Tests are the conditions a case could
 use: a field at the values seen, a set of them, `is none`, comparisons with
 another argument or field of the same kind, and thresholds between the
@@ -30,6 +30,7 @@ from flint.records.schema import CallSig, Path, Schema, Value
 MAX_TESTS = 300  # candidate tests per group, in order
 MAX_THRESHOLDS = 6  # per number path and operator
 DIFFERENCE, LESS = "difference", "less"  # inside the learner only: `+= a, -= b` as one explanation
+TWICE = {"add twice": "add", "sub twice": "sub"}  # likewise: the same amount added, or taken away, two times
 MAX_NEW = 64  # whole `new` effects listed by effect_candidates
 
 
@@ -70,12 +71,18 @@ def _field_change(cat, vals, target: Path, kind: str, ref_type, old: Value, new:
             opts.add(Effect(op, target, abs(delta)))
             for src in _sources(cat, vals, "int", None, abs(delta), target):
                 opts.add(Effect(op, target, src))
+            # an amount below zero moves the other way by the same rule
+            for src in _sources(cat, vals, "int", None, -abs(delta), target):
+                opts.add(Effect("sub" if delta > 0 else "add", target, src))
             # a new amount less the old one: one of the two is an argument of the call
             ints = [pi.path for pi in cat if pi.kind == "int" and pi.path != target
                     and type(vals[pi.path]) is int]
             opts.update(Effect(DIFFERENCE, target, a, fields=((LESS, b),))
                         for a, b in itertools.permutations(ints, 2)
                         if 1 in (len(a), len(b)) and vals[a] - vals[b] == delta)
+            # what was taken away is given instead, or the other way round: an expense made an income
+            opts.update(Effect(f"{way} twice", target, a) for way, by in (("add", delta), ("sub", -delta))
+                        for a in ints if 2 * vals[a] == by)
     return opts
 
 
@@ -130,13 +137,16 @@ def value_key(v) -> tuple:
 
 def effect_key(e: Effect) -> tuple:
     """Preference among effects for one change: the shortest target, a step
-    before a plain set before a difference, then `value_key`."""
-    order = {"add": 0, "sub": 0, DIFFERENCE: 2}.get(e.kind, 1)
+    before a plain set before a difference before an amount twice, then `value_key`."""
+    order = {"add": 0, "sub": 0, DIFFERENCE: 2, **dict.fromkeys(TWICE, 3)}.get(e.kind, 1)
     return (len(e.target), order, value_key(e.value), repr(e))
 
 
 def spelled(e: Effect) -> tuple[Effect, ...]:
-    """The effect as the rule language says it: a difference is two steps."""
+    """The effect as the rule language says it: a difference is two steps, and so is
+    an amount twice."""
+    if e.kind in TWICE:
+        return (Effect(TWICE[e.kind], e.target, e.value),) * 2
     if e.kind != DIFFERENCE:
         return (e,)
     return Effect("add", e.target, e.value), Effect("sub", e.target, dict(e.fields)[LESS])

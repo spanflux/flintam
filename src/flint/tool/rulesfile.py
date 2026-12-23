@@ -90,6 +90,9 @@ def _notes(result: LearnResult) -> dict[tuple[str, int], list[str]]:
                 lines.append(f"surprise: exception to the next case. Rerun: flint replay {_first_try(result, ld, i)}")
             if ld and i in ld.crashes:
                 lines.append(f"surprise: crash. Rerun: flint replay {_first_try(result, ld, i)}")
+            if name in result.further and 200 <= rules.cases[i].code < 300:
+                lines.append(f"also changes {' and '.join(result.further[name])} records it doesn't name, "
+                             "which no rule can say")
             notes[(name, i)] = lines
     return notes
 

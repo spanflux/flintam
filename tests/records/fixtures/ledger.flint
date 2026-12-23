@@ -1,0 +1,52 @@
+-- accounts and the money moved in and out of them; "move all" is not said here, because no rule can
+world ledger
+
+record user
+  role {boss}
+record account
+  balance int
+  hidden bool
+record transaction
+  kind {opening, income, expense, transfer}
+  amount int
+  account -> account
+  target -> account
+
+call add_income(account a, int amount) as user u
+  case a.hidden = true -> 400
+  else                 -> 200, a.balance += amount, new transaction(kind=income, amount=amount, account=a)
+
+call set_kind(transaction t, {income, expense} kind) as user u
+  case t.kind = opening                         -> 400
+  case t.kind = transfer                        -> 400
+  case t.account.hidden = true                  -> 400
+  case t.kind = kind                            -> 400
+  case kind = income                            -> 200, t.kind = kind, t.account.balance += t.amount, t.account.balance += t.amount
+  else                                          -> 200, t.kind = kind, t.account.balance -= t.amount, t.account.balance -= t.amount
+
+call set_account(transaction t, account a) as user u
+  case t.account = a             -> 400
+  case t.kind = opening          -> 400
+  case t.kind = transfer         -> 400
+  case a.hidden = true           -> 400
+  case t.account.hidden = true   -> 400
+  case t.kind = income           -> 200, t.account.balance -= t.amount, a.balance += t.amount, t.account = a
+  else                           -> 200, t.account.balance += t.amount, a.balance -= t.amount, t.account = a
+
+call set_target(transaction t, account a) as user u
+  case t.kind != transfer      -> 400
+  case t.account = a           -> 400
+  case t.target = a            -> 400
+  case a.hidden = true         -> 400
+  case t.account.hidden = true -> 400
+  case t.target.hidden = true  -> 400
+  else                         -> 200, t.target.balance -= t.amount, a.balance += t.amount, t.target = a
+
+call move_all(account a, account b) as user u
+  case a = b           -> 400
+  case a.hidden = true -> 400
+  case b.hidden = true -> 400
+  else                 -> 200, b.balance += a.balance, a.balance = 0
+
+call hide(account a) as user u
+  else -> 200, a.hidden = true

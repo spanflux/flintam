@@ -17,10 +17,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from flint.records.observe import Transition
+from flint.records.observe import Transition, left_by
 from flint.records.schema import Call, Outcome, Schema, State
 
 
@@ -29,6 +29,12 @@ class Read:
     after: State  # the records read back, as read
     touched: frozenset  # every record read or found gone
     cut: bool  # the read-back was cut short; not learned from
+    aside: dict = field(default_factory=dict)  # records the call changes without naming them
+
+    @classmethod
+    def of(cls, d: dict) -> Read:
+        aside = {typ: {int(rid): rec for rid, rec in recs.items()} for typ, recs in d.get("aside", {}).items()}
+        return cls(_state(d["after"]), frozenset((typ, rid) for typ, rid in d["touched"]), d["cut"], aside)
 
 
 @dataclass(frozen=True)
@@ -75,8 +81,9 @@ def _state(d: dict) -> State:
 
 
 def read_json(t: Transition, cut: bool) -> dict:
-    return {"after": _state_json(t.after), "touched": sorted([typ, rid] for typ, rid in t.touched),
-            "cut": cut}
+    d = {"after": _state_json(t.after), "touched": sorted([typ, rid] for typ, rid in t.touched),
+         "cut": cut}
+    return {**d, "aside": _state_json(t.aside)} if t.aside else d
 
 
 def _episode_id(line: dict) -> str:
@@ -101,8 +108,7 @@ def read_memory(path: Path) -> Memory:
                          for o in d["outcomes"])
         reads = None
         if "reads" in d:
-            reads = tuple(Read(_state(r["after"]), frozenset((typ, rid) for typ, rid in r["touched"]),
-                               r["cut"]) for r in d["reads"])
+            reads = tuple(Read.of(r) for r in d["reads"])
         episodes.append(Episode(_episode_id(d), d["try"], calls, outcomes, reads, d.get("broke")))
     return Memory(fp, start, tuple(episodes))
 
@@ -128,15 +134,8 @@ def episode_transitions(start: State, ep: Episode, try_n: int) -> list[Transitio
     for call, outcome, read in zip(ep.calls, ep.outcomes, ep.reads):
         if read.cut:
             break
-        out.append(Transition(call, state, outcome.code, read.after, read.touched, try_n, -1))
-        new = _copy(state)
-        for typ, rid in read.touched:
-            rec = read.after.get(typ, {}).get(rid)
-            if rec is None:
-                new.get(typ, {}).pop(rid, None)
-            else:
-                new.setdefault(typ, {})[rid] = dict(rec)
-        state = new
+        out.append(Transition(call, state, outcome.code, read.after, read.touched, try_n, -1, read.aside))
+        state = left_by(out[-1])
     return out
 
 

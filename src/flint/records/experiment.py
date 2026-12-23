@@ -38,9 +38,10 @@ MAX_BINDINGS = 5_000  # argument choices weighed for the target call
 KEPT_STATES = 20_000  # states searches share before they start over
 NO_RECORDS: dict = {}
 MAX_VALUE_TARGETS = 6  # per case, to tell an effect's explanations apart
+MAX_MIXED = 200  # argument choices weighed for a call that never worked
 PAST_GATES = True  # value targets also negate the earlier one-test refusals
 
-REASONS = ("untried", "shape", "value", "disagree", "boundary", "amount", "rewrite", "expect", "order")
+REASONS = ("untried", "mix", "shape", "value", "disagree", "boundary", "amount", "rewrite", "expect", "order")
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,81 @@ def describe(target: Target) -> str:
     if not target.tests:
         return target.call
     return f"{target.call} when {format_tests(target.tests)}"
+
+
+def never_worked(schema: Schema, transitions: list[Transition]
+                 ) -> dict[tuple[str, tuple[Test, ...]], list[Transition]]:
+    """What the system refused every time, each with its transitions: a call,
+    or, for a call that worked otherwise, one word of a record it names (an
+    income is refused where an expense is not). The word counts only while each
+    refusal may have had another reason: something else about the call that was
+    never seen to work (a hidden account)."""
+    seen: dict[str, list[Transition]] = {}
+    for t in transitions:
+        if t.call.name and not left_to_engine(schema.call(t.call.name), t):
+            seen.setdefault(t.call.name, []).append(t)
+    out: dict[tuple[str, tuple[Test, ...]], list[Transition]] = {}
+    for name, ts in seen.items():
+        if all(400 <= t.code < 500 for t in ts):
+            out[name, ()] = ts
+            continue
+        sig = schema.call(name)
+        fine = set().union(*(_looks(t.call, t.before, schema) for t in ts if 200 <= t.code < 300))
+        for pi in _catalog(sig, schema):
+            if pi.kind != "word" or len(pi.path) != 2:
+                continue
+            by_word: dict[Value, list[Transition]] = {}
+            for t in ts:
+                by_word.setdefault(value_of(pi.path, binding(sig, t.call), t.before, sig, schema), []).append(t)
+            out.update({(name, (Test(pi.path, "=", w),)): by_word[w] for w in pi.words
+                        if w in by_word and all(400 <= t.code < 500
+                                                and _looks(t.call, t.before, schema) - fine - {(pi.path, w)}
+                                                for t in by_word[w])})
+    return out
+
+
+def _looks(call: Call, state: State, schema: Schema) -> frozenset:
+    """What a call's arguments look like: each word and flag, each reference
+    none or not or the same record as another argument, each argument number
+    below, at or above zero."""
+    sig = schema.call(call.name)
+    bind, cat = binding(sig, call), _catalog(sig, schema)
+    vals = {pi.path: value_of(pi.path, bind, state, sig, schema) for pi in cat}
+    out = set()
+    for pi in cat:
+        v = vals[pi.path]
+        if pi.kind in ("word", "bool"):
+            out.add((pi.path, v))
+        elif pi.kind == "int" and len(pi.path) == 1:
+            out.add((pi.path, (v > 0) - (v < 0)))
+        elif pi.kind == "ref" and len(pi.path) > 1:
+            out.add((pi.path, "none" if v is None else "some"))
+    refs = [pi for pi in cat if pi.kind == "ref"]
+    for a, b in itertools.combinations(refs, 2):
+        if a.target == b.target and 1 in (len(a.path), len(b.path)):
+            out.add((a.path, b.path, vals[a.path] == vals[b.path]))
+    return frozenset(out)
+
+
+def fresh_mix(sig: CallSig, tried: list[Transition], start: State, dom: Domain, schema: Schema,
+              rng: random.Random, tests: tuple[Test, ...] = ()) -> Call | None:
+    """A call on the start's records, meeting `tests`, that looks least like those tried: the
+    most pairs of looks not yet seen together. None when every look was tried."""
+    def pairs(looks: frozenset) -> set:
+        return set(itertools.combinations(sorted(looks, key=repr), 2))
+
+    looks = {_looks(t.call, t.before, schema) for t in tried}
+    seen = set().union(*(pairs(x) for x in looks))
+    calls = [_make(sig, b) for b in itertools.islice(_bindings(sig, _names(sig), start, dom), MAX_BINDINGS)]
+    calls = [c for c in calls if all(holds(t, binding(sig, c), start, sig, schema) for t in tests)]
+    if len(calls) > MAX_MIXED:
+        calls = rng.sample(calls, MAX_MIXED)
+    best, most = None, -1
+    for call in calls:
+        x = _looks(call, start, schema)
+        if x not in looks and (n := len(pairs(x) - seen)) > most:
+            best, most = call, n
+    return best
 
 
 def alike(target: Target) -> tuple:

@@ -63,6 +63,7 @@ from flint.records.observe import (
 from flint.records.propose import (
     DIFFERENCE,
     LESS,
+    TWICE,
     Change,
     changes,
     effect_key,
@@ -171,7 +172,8 @@ class _Call:
             new = v
         else:
             cur = before.get(name) or 0
-            new = cur - (v or 0) if e.kind == "sub" else cur + (v or 0)
+            by = 2 * (v or 0) if e.kind in TWICE else v or 0
+            new = cur - by if TWICE.get(e.kind, e.kind) == "sub" else cur + by
             if e.kind == DIFFERENCE:
                 new -= vals[dict(e.fields)[LESS]] or 0
         return same(new, after[name])

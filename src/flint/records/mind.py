@@ -16,16 +16,27 @@ import copy
 import random
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from flint.adapters.base import Adapter, AdapterError, BudgetSpent, Counted
 from flint.mind.trace import Trace
 from flint.records.engine import broken, step
-from flint.records.experiment import Met, Planning, Target, alike, describe, domain, plan_search, targets
+from flint.records.experiment import (
+    Met,
+    Planning,
+    Target,
+    alike,
+    describe,
+    domain,
+    fresh_mix,
+    never_worked,
+    plan_search,
+    targets,
+)
 from flint.records.lang import format_case, format_tests
 from flint.records.learn import Learned, learn_call, predicts
 from flint.records.memory import Memory, episode_transitions
-from flint.records.observe import Transition
+from flint.records.observe import Transition, left_by
 from flint.records.orders import SEEN, candidates, differences, ends, found
 from flint.records.rewrite import SAME, expect_search, invented, met, system_sequences
 from flint.records.rules import Expect, World
@@ -34,6 +45,10 @@ from flint.records.schema import Call, Outcome, Ref, Schema, State
 MAX_DEPTH = 6
 MAX_ATTEMPTS = 3  # tries at one target before Flint gives it up
 MAX_ALIKE = 6  # tries at targets that differ only in their numbers (3 is the most a run needed)
+MIX_AFTER = 3  # refusals before a call that never worked is tried on fresh combinations
+MAX_MIX = 12  # such tries for one call
+MIX_AFTER_WORD = 2  # likewise for one word of a record (an income), where the call works for others
+MAX_MIX_WORD = 4  # such tries for one word
 PLAN_STATES = 500  # states one plan may search while learning (reached targets took under 100)
 UNREACHABLE = f"unreachable in {MAX_DEPTH} calls"
 NOT_FOUND = f"not found within {PLAN_STATES} plan states"
@@ -84,6 +99,7 @@ class LearnResult:
     checked: int = 0  # remembered tries replayed to check the system
     changed: frozenset[str] = frozenset()  # calls whose remembered rules no longer held
     check_calls: int = 0  # calls used by the start and the check (memory's rules back in use)
+    further: dict[str, tuple[str, ...]] = field(default_factory=dict)  # call -> the types it changes unnamed
 
 
 def _show(call: Call, state: State, schema: Schema) -> str:
@@ -165,6 +181,10 @@ class _Mind:
         self.need = 1  # calls that must meet a target before it is done; 2 in the second pass
         self.flagged: dict[tuple[str, str], int] = {}  # (call, exception case) -> calls made then
         self.met = Met()
+        self.own: set[tuple] = set()  # (call, code, type, field) changes the call was seen to make itself
+        # call -> type -> the fields that tie the records it changes, unnamed, to its arguments
+        # (None when nothing ties them)
+        self.further: dict[str, dict[str, frozenset[str] | None]] = {}
         self.known: dict[str, tuple[list, Learned]] = {}  # call -> the evidence learned from, and what
         self.world, self.learned = self._learn_all()
         self._flag()
@@ -314,6 +334,15 @@ class _Mind:
         read back; a call that breaks one is a `broken` surprise, and the try
         ends there too. With `whole`, a wrong guess is relearned from and the
         try goes on: two steps in both orders need both steps."""
+        first = len(self.transitions)
+        try:
+            out = self._make_try(calls, watch, whole)
+        except (BudgetSpent, AdapterError):
+            self.cut |= {first + k for k, _ in self._doubts(first)}
+            raise
+        return (out[0], False) if self._settle(first) else out
+
+    def _make_try(self, calls: list[Call], watch: tuple[Expect, ...], whole: bool) -> tuple[Try, bool]:
         held = True
         n = len(self.tries) + 1
         self.io.reset()
@@ -343,7 +372,12 @@ class _Mind:
                 after, touched, new_state, cut = {}, set(), copy.deepcopy(state), None
             else:
                 after, touched, new_state, cut = self._read_back(call, state, out)
-            t = Transition(call, state, out.code, after, frozenset(touched), n, at)
+            aside: State = {}
+            if cut is None and call.name in self.further and not 400 <= out.code < 500:
+                aside, cut = self._read_further(call, state, touched)
+            t = Transition(call, state, out.code, after, frozenset(touched), n, at, aside)
+            if aside:
+                new_state = left_by(t)
             self.transitions.append(t)
             ok = predicts(self.world, t)
             broke = bool(watch) and self._check(watch, new_state, tr, at)
@@ -377,6 +411,139 @@ class _Mind:
             state = new_state
         return tr, held
 
+    # ---------------------------------------------------- changes out of sight
+
+    def _tied(self, call: Call, typ: str, rec: dict) -> frozenset[str]:
+        """The record's reference fields that name one of the call's arguments."""
+        args = dict(call.args)
+        named = {(p.type, args.get(p.name)) for p in self.schema.call(call.name).params if p.kind == "record"}
+        return frozenset(f.name for f in self.schema.record(typ).fields
+                         if f.kind == "ref" and rec.get(f.name) is not None and (f.target, rec[f.name]) in named)
+
+    def _goes_further(self, call: Call, typ: str, rec: dict) -> None:
+        """Remember that the call changes records like this one without naming them."""
+        known, ties = self.further.setdefault(call.name, {}), self._tied(call, typ, rec)
+        old = known.get(typ, frozenset())
+        known[typ] = None if old is None or not ties else old | ties
+
+    def _read_further(self, call: Call, before: State, touched: set[Ref]):
+        """Read the records this call is known to change without naming them.
+        Returns them (None for one that is gone) and what cut it short, if anything."""
+        aside: State = {}
+        try:
+            for typ, ties in sorted(self.further[call.name].items()):
+                for rid, rec in sorted(before.get(typ, {}).items()):
+                    if (typ, rid) not in touched and (ties is None or ties & self._tied(call, typ, rec)):
+                        aside.setdefault(typ, {})[rid] = self.io.read((typ, rid))
+        except (BudgetSpent, AdapterError) as e:
+            return aside, e
+        return aside, None
+
+    def _doubts(self, first: int) -> list[tuple[int, dict[Ref, int]]]:
+        """The calls of the last try, from transition `first`, that show a
+        change an earlier call of the try may have made: the record was not
+        read after that call. Each with the records, and the first call that
+        may have done it. A change seen where nothing else could have made it
+        is the call's own from then on."""
+        ts, out = self.transitions[first:], []
+        for k, t in enumerate(ts):
+            if first + k in self.cut:
+                continue
+            unsure: dict[Ref, int] = {}
+            for typ, rid in sorted(t.touched):
+                old, new = t.before.get(typ, {}).get(rid), t.after.get(typ, {}).get(rid)
+                if old is None or old == new:
+                    continue
+                names = ["(gone)"] if new is None else [f for f in new if new[f] != old.get(f)]
+                keys = {(t.call.name, t.code, typ, f) for f in names}
+                last = max((i for i in range(k) if (typ, rid) in ts[i].touched or rid in ts[i].aside.get(typ, {})),
+                           default=-1)
+                could = [i for i in range(last + 1, k) if not 400 <= ts[i].code < 500]
+                if not could:
+                    self.own |= keys
+                elif not keys <= self.own:
+                    unsure[typ, rid] = could[0]
+            if unsure:
+                out.append((k, unsure))
+        return out
+
+    def _settle(self, first: int) -> bool:
+        """Find out which call made each doubtful change of the last try, by
+        making the calls before it again and looking in between. A change
+        found earlier goes to the call that made it, which is read further
+        from then on. Returns whether anything was looked at again."""
+        looked = False
+        while doubts := self._doubts(first):
+            k, unsure = doubts[0]
+            looked = True
+            open_ = {first + j for j, _ in doubts}
+            self.cut |= open_  # not learned from until they are settled
+            blamed = self._look_again(first, k, unsure)
+            self.cut -= open_ - {first + k}
+            if blamed is None:
+                self.say("The same calls went another way this time; leaving the last one out.")
+                continue
+            self.cut.discard(first + k)
+            t = self.transitions[first + k]
+            for typ, rid in unsure:
+                if not any(rid in recs.get(typ, {}) for recs in blamed.values()):
+                    new = t.after.get(typ, {}).get(rid)
+                    old = t.before[typ][rid]
+                    self.own |= {(t.call.name, t.code, typ, f)
+                                 for f in (["(gone)"] if new is None else [f for f in new if new[f] != old.get(f)])}
+            self._put_right(first, blamed)
+        return looked
+
+    def _look_again(self, first: int, k: int, unsure: dict[Ref, int]) -> dict[int, State] | None:
+        """Make the calls before call `k` of the last try again, reading the
+        doubtful records after each that may have changed them. Returns call ->
+        the records it changed, as this try would have read them, or None when
+        the system answered another way."""
+        ts, outcomes = self.transitions[first:], self.tries[-1].outcomes
+        prev = {ref: ts[k].before[ref[0]][ref[1]] for ref in unsure}
+        ids: dict[Ref, Ref] = {}
+        blamed: dict[int, State] = {}
+        self.io.reset()
+        for i in range(k):
+            out = self.io.call(self._as_made(ts[i].call, ids))
+            if out.code != ts[i].code or bool(out.created) != bool(outcomes[i].created):
+                return None
+            if out.created:
+                ids[outcomes[i].created] = out.created
+            back = {new: old for old, new in ids.items()}
+            for ref, since in unsure.items():
+                if i < since or 400 <= out.code < 500 or prev[ref] is None:
+                    continue
+                rec = self.io.read(ids.get(ref, ref))
+                if rec is not None:
+                    kinds = {f.name: f for f in self.schema.record(ref[0]).fields}
+                    rec = {f: back.get((kinds[f].target, v), (None, v))[1] if f in kinds and kinds[f].kind == "ref"
+                           else v for f, v in rec.items()}
+                if rec != prev[ref]:
+                    blamed.setdefault(i, {}).setdefault(ref[0], {})[ref[1]] = rec
+                    self._goes_further(ts[i].call, ref[0], prev[ref])
+                    self.say(f"It was {ts[i].call.name} that changed {ref[0]}#{ref[1]}, not {ts[k].call.name}.")
+                    prev[ref] = rec
+        return blamed
+
+    def _put_right(self, first: int, blamed: dict[int, State]) -> None:
+        """Give each change to the call that made it, and every later call of
+        the try the state it really met; relearn the calls this touches."""
+        if not blamed:
+            return
+        state, names = self.transitions[first].before, set()
+        for k in range(first, len(self.transitions)):
+            t = self.transitions[k]
+            aside = {typ: dict(recs) for typ, recs in t.aside.items()}
+            for typ, recs in blamed.get(k - first, {}).items():
+                aside.setdefault(typ, {}).update(recs)
+            if aside != t.aside or state != t.before:
+                t = self.transitions[k] = replace(t, before=state, aside=aside)
+                names.add(t.call.name)
+            state = left_by(t)
+        for name in sorted(names):
+            self.relearn(name)
+
     def drop_unfinished(self) -> None:
         """Forget a call that was stopped before what it did was read back."""
         if not self.tries:
@@ -405,9 +572,20 @@ class _Mind:
         not planned again until the world's effects change."""
         dom = domain(self.schema, self.transitions, self.world, start=self.start)
         effects, shared = self.effects(), Planning(self.world, dom)
+        stuck = {what: ts for what, ts in never_worked(self.schema, self.evidence()).items()
+                 if len(ts) >= (MIX_AFTER_WORD if what[1] else MIX_AFTER)}
         early = [tg for tg in self.prior if not met(tg, self.transitions, self.schema)]
-        for tg in early + self.spread(targets(self.world, self.learned, self.transitions, self.schema,
-                                               need=self.need, met=self.met)):
+        mixes = [Target(name, tests, "mix") for name, tests in stuck]
+        for tg in early + self.spread(mixes + targets(self.world, self.learned, self.transitions, self.schema,
+                                                      need=self.need, met=self.met)):
+            if tg.reason == "mix":
+                if self.learnable(tg.call) and self.asked[tg] < (MAX_MIX_WORD if tg.tests else MAX_MIX):
+                    call = fresh_mix(self.schema.call(tg.call), stuck[tg.call, tg.tests], self.start, dom,
+                                     self.schema, self.rng, tg.tests)
+                    self.asked[tg] += 1 if call else MAX_MIX
+                    if call:
+                        return tg, [call]
+                continue
             key = (tg.call, tg.tests)
             if not self.learnable(tg.call) or self.attempts[key] >= MAX_ATTEMPTS:
                 continue
@@ -524,7 +702,14 @@ class _Mind:
             self.tries.append(Try(n, list(ep.calls), list(ep.outcomes), -1))
             if ep.broke:
                 self.recalled_broke[n] = ep.broke
+            first = len(self.transitions)
             self.transitions += episode_transitions(memory.start, ep, n)
+            self._doubts(first)  # what each call was seen to change itself
+            for t in self.transitions[first:]:
+                for typ, recs in t.aside.items():
+                    for rid, rec in recs.items():
+                        if rid in t.before.get(typ, {}) and rec != t.before[typ][rid]:
+                            self._goes_further(t.call, typ, t.before[typ][rid])
         self.recalled = len(self.transitions)
         self.recalled_tries = len(self.tries)
         self.hindsight()
@@ -752,7 +937,8 @@ class _Mind:
                            self.surprises(), self.tests, dropped,
                            self.io.used, self.io.resets - self.resets0,
                            budget_spent, self.start, stopped, frozenset(self.cut),
-                           self.recalled, self.checked, frozenset(self.changed), self.check_calls)
+                           self.recalled, self.checked, frozenset(self.changed), self.check_calls,
+                           {name: tuple(sorted(types)) for name, types in sorted(self.further.items())})
 
 
 def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), seed: int = 0,
