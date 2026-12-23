@@ -31,7 +31,7 @@ Issues = "https://github.com/spanflux/flintam/issues"
 Documentation = "https://github.com/spanflux/flintam/tree/main/docs"
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "pytest-xdist"]
 hosted = ["keyring"]
 llm = ["anthropic"]
 fuzz = ["schemathesis"]
