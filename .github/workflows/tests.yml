@@ -19,4 +19,4 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv sync --extra dev --locked
-      - run: uv run pytest -q
+      - run: uv run pytest -q -n 4 --dist worksteal

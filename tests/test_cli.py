@@ -1,4 +1,6 @@
 import io
+import subprocess
+import sys
 from pathlib import Path
 
 from flint import make
@@ -276,5 +278,7 @@ def test_cli_bench_workers_gives_the_same_rows(tmp_path):
     one, two = tmp_path / "one.json", tmp_path / "two.json"
     args = ["bench", "--agents", "explorer", "--seeds", "2", "--games", "walk"]
     assert main(args + ["--out", str(one)]) == 0
-    assert main(args + ["--workers", "2", "--out", str(two)]) == 0
+    # In a process of its own: --workers forks, which isn't safe beside pytest-xdist's threads.
+    subprocess.run([sys.executable, "-c", "import sys; from flint.cli import main; sys.exit(main())",
+                    *args, "--workers", "2", "--out", str(two)], check=True, timeout=300)
     assert _rows(one) == _rows(two) and len(_rows(two)) == 2
