@@ -297,6 +297,6 @@ They run FlintAM on your machine, with no key and no cost.
 - The rule language adds and subtracts, and nothing more. FlintAM can learn that a balance moves by the new amount less the old one, but a price times a discount can't be written yet.
 - Conditions reach one step through a reference (`o.product.stock`), not further, and rules don't search for a record by value. A service that needs that can link the record with a reference field.
 - Reading records back costs calls. Every call is followed by reads of the records it touched, and those count against the budget.
-- The sample services are small: 4 record types and 7 or 8 calls each. FlintAM has since run on 11 real apps, and we reported bugs in six of them. [Apps FlintAM has learned](learned-apps.md) lists what came of each. How completely it learns services that large is still to be measured.
+- The sample services are small: 4 record types and 7 or 8 calls each. FlintAM has since run on 14 real apps, and we reported bugs in seven of them. [Apps FlintAM has learned](learned-apps.md) lists what came of each. How completely it learns services that large is still to be measured.
 
 The [software benchmark](results.md#software-benchmark) measures how many calls FlintAM needs to find planted bugs, next to a fuzzer and a coding agent.
