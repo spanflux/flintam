@@ -505,9 +505,12 @@ def diff_markdown(r, total: int) -> str:
     shown = ", ".join(str(n) for n in r.mismatched)
     out.append(f"{len(r.mismatched)} of {total} recorded tries no longer match (tries {shown}).")
     out.append("")
+    records = ["### Changed records", ""] if r.records else []
+    records += [f"- `{name}`: `{_was_now(ch).replace(' was', '` was', 1)} (`flint replay {n}`)"
+                for name, ch, n in r.records]
     if r.learned is not None and r.learned.stopped:
-        out.append(f"The service stopped answering during relearning: {r.learned.stopped}. "
-                   f"No rules were compared.")
+        out += [f"The service stopped answering during relearning: {r.learned.stopped}. "
+                f"No rules were compared.", "", *records]
         return "\n".join(out) + "\n\n"
     if not r.changed:
         out.append("The relearned rules do the same as the committed ones; only what was "
@@ -517,14 +520,20 @@ def diff_markdown(r, total: int) -> str:
         if n:
             out.append(f"Shown by try {n}. Rerun it with `flint replay {n}`.")
         out.append("")
-    if r.records:
-        out += ["### Changed records", ""]
-        out += [f"- `{name}`: `{_was_now(ch).replace(' was', '` was', 1)} (`flint replay {n}`)"
-                for name, ch, n in r.records]
-        out.append("")
+    if records:
+        out += [*records, ""]
     out.append("If the change is intended, run `flint diff --accept` and commit the rewritten "
                f"`{RULES_NAME}` and `{EVIDENCE_NAME}` with it.")
     return "\n".join(out) + "\n\n"
+
+
+def _print_records(records) -> None:
+    if records:
+        print("Changed records:")
+    for name, ch, n in records:
+        print(f"  {name}")
+        print(f"    {_was_now(ch)}")
+        print(f"    shown by try {n}. Rerun: flint replay {n}")
 
 
 def cmd_diff(args) -> int:
@@ -546,6 +555,7 @@ def cmd_diff(args) -> int:
     if r.learned is not None and r.learned.stopped:
         print(f"The service stopped answering during relearning: {r.learned.stopped}; "
               f"no rules compared.")
+        _print_records(r.records)
         if args.accept:
             print(f"{RULES_NAME} was not rewritten.")
         return 2
@@ -560,12 +570,7 @@ def cmd_diff(args) -> int:
     else:
         print("The relearned rules do the same as the committed ones; only what was "
               "recorded differs.")
-    if r.records:
-        print("Changed records:")
-        for name, ch, n in r.records:
-            print(f"  {name}")
-            print(f"    {_was_now(ch)}")
-            print(f"    shown by try {n}. Rerun: flint replay {n}")
+    _print_records(r.records)
     if args.accept:
         print("\nRelearning every call to rewrite the rules file...")
         return _learn_and_write(config, schema, expects, adapter, seed, args.max_calls, False,

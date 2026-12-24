@@ -474,14 +474,34 @@ def test_cli_learn_stopped_by_hand_still_writes_files(served, tmp_path, capsys, 
     assert "Recalled 30 calls" in capsys.readouterr().out
 
 
+def cancel_keeps_the_stock():
+    """The tiny shop, with the same answers, but cancel doesn't put the stock back."""
+    true = (TINY / "true.flint").read_text()
+    put_back = "{paid, unpaid} -> 200, o.status = cancelled, o.product.stock += o.items"
+    assert true.count(put_back) == 1
+    return parse(true.replace(put_back, "{paid, unpaid} -> 200, o.status = cancelled"))
+
+
+def test_cli_diff_lists_changed_records_when_relearning_stops(learned_service, monkeypatch, capsys):
+    """They were seen before the relearning began."""
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    running.shop.world = cancel_keeps_the_stock()
+    replay_requests = requests_of_a_replay(running, capsys)
+    running.shop.fail_after = len(running.shop.requests) + replay_requests + 30
+    summary = folder / "summary.md"
+    assert main(["diff", "--summary", str(summary)]) == 2
+    out = capsys.readouterr().out
+    assert "no rules compared" in out and "Changed rules" not in out
+    assert re.search(r"Changed records:\n  cancel\n    product\.stock was \d+, now \d+\n", out)
+    assert re.search(r"`product\.stock` was \d+, now \d+", summary.read_text())
+
+
 def test_cli_diff_and_replay_show_a_changed_record(learned_service, monkeypatch, capsys):
     """The same answer with another record behind it: both commands say which."""
     running, folder, _ = learned_service
     monkeypatch.chdir(folder)
-    true = (TINY / "true.flint").read_text()
-    put_back = "{paid, unpaid} -> 200, o.status = cancelled, o.product.stock += o.items"
-    assert true.count(put_back) == 1
-    running.shop.world = parse(true.replace(put_back, "{paid, unpaid} -> 200, o.status = cancelled"))
+    running.shop.world = cancel_keeps_the_stock()
     summary = folder / "summary.md"
     assert main(["diff", "--summary", str(summary)]) == 1
     out = capsys.readouterr().out
