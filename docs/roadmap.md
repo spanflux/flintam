@@ -4,12 +4,11 @@ FlintAM 1.0 is the whole idea working: a mind that learns the rules of several k
 
 ## FlintAM finds out on more systems (March 2027)
 
-Today, [FlintAM finds out](finds-out.md) works on services and APIs. Two more kinds of system follow, through the same [adapter interface](add-an-adapter.md):
+Today, [FlintAM finds out](finds-out.md) works on services and APIs. Spreadsheets follow, through the same [adapter interface](add-an-adapter.md):
 
 - Spreadsheets (March 2027): FlintAM sets a model's input cells, reads its outputs, and learns the rules that connect them. This adds arithmetic effects to the records dialect of the rule language.
-- Simulations (March 2027): FlintAM runs a simulation with settings it chooses and learns how the outputs depend on them.
 
-Done means: FlintAM learns the rules of one spreadsheet model or one simulation, writes them to a rules file with the experiments behind each, and `what-if` shows what a change would do in it.
+Done means: FlintAM learns the rules of one spreadsheet model, writes them to a rules file with the experiments behind each, and `what-if` shows what a change would do in it.
 
 ## FlintAM learns (March 2027)
 
@@ -21,7 +20,9 @@ Done means: on a fresh blind test, written by an author who never saw FlintAM's 
 
 FlintAM's invented games are good enough for people to enjoy.
 
-Done means: invented games are playable on [flintam.com](https://flintam.com), each showing the rule FlintAM changed and the changes it rejected; inventions are judged by people who play them, as well as by the automatic checks; the benchmark is public with a leaderboard, so anyone can compare their own system against FlintAM.
+- Simulations (June 2027): FlintAM runs a simulation with settings it chooses and learns how the outputs depend on them.
+
+Done means: invented games are playable on [flintam.com](https://flintam.com), each showing the rule FlintAM changed and the changes it rejected; inventions are judged by people who play them, as well as by the automatic checks; the benchmark is public with a leaderboard, so anyone can compare their own system against FlintAM. FlintAM also learns its first simulation: it runs the simulation with settings it chooses, learns how the outputs depend on them, and `what-if` shows what a change would do in it.
 
 ## Many worlds (September 2027)
 

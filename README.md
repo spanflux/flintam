@@ -179,9 +179,9 @@ FlintAM learns while it plays. When something on screen doesn't match what its r
 
 ## Roadmap
 
-- March 2027, FlintAM finds out on more systems: spreadsheets and simulations.
+- March 2027, FlintAM finds out on more systems: spreadsheets.
 - March 2027, FlintAM learns: most unseen games in a few tries, and a game that needs a strategy it never saw.
-- June 2027, FlintAM invents: invented games people enjoy, playable on [flintam.com](https://flintam.com), and a public benchmark.
+- June 2027, FlintAM invents: invented games people enjoy, playable on [flintam.com](https://flintam.com), a public benchmark, and its first simulation.
 - September 2027, many worlds: a physics sandbox and one more kind of world, and a language interface.
 - December 2027, FlintAM 1.0: the whole architecture, across several worlds.
 
