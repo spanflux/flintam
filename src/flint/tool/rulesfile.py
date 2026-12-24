@@ -16,10 +16,10 @@ from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
 
-from flint.records.lang import format_world, parse
+from flint.records.lang import format_tests, format_world, parse
 from flint.records.memory import fingerprint, read_json
 from flint.records.mind import LearnResult, Surprise
-from flint.records.rules import World
+from flint.records.rules import Expect, World
 from flint.records.schema import Call, Outcome, Schema, State
 
 EVIDENCE_NAME = "behaviour.evidence.jsonl"
@@ -110,10 +110,16 @@ def surprise_line(s: Surprise) -> str:
     return f"{s.kind:<10} {s.text} (try {s.try_n}). Rerun: flint replay {s.try_n}"
 
 
+def unchecked_line(ex: Expect) -> str:
+    return f"expect {format_tests(ex.tests)}: no {ex.type} record was read after a call"
+
+
 def write_rules(result: LearnResult, path: Path, source: str, seed: int, date: str | None = None) -> None:
     text = format_world(result.world, notes=_notes(result),
                         surprises=[surprise_line(s) for s in result.surprises],
                         header=_header(result, source, seed, date))
+    if result.unchecked:
+        text += "\n-- not checked\n" + "".join(f"--   {unchecked_line(ex)}\n" for ex in result.unchecked)
     n_tests = len(result.tests)
     text += "\n-- tests\n"
     text += (f"--   {_plural(n_tests, 'invented test')} in {EVIDENCE_NAME}, rerun all: flint replay --all\n")

@@ -131,8 +131,10 @@ Surprises come in four kinds:
 
 - `crash`: the system answered with a server error (5xx).
 - `exception`: a case that breaks the system's own pattern, kept narrow because a handful of calls need it, such as a call that returns 409 for every shipped order except one with a coupon.
-- `broken`: a sequence of calls that breaks one of your `expect` lines.
+- `broken`: a sequence of calls that breaks one of your `expect` lines. That includes lines about records no call names, such as the shelf a shop's stock lies on.
 - `order`: two steps that both work but end differently depending on which comes first, such as a document that completes when a person is removed before the last signature, but stays pending when they are removed after it. Also here: a second step that works but gives nothing, such as a payment into a wallet that was closed first. FlintAM sets aside calls for these even when learning is cut short, but a small `--max-calls` may reach only some of them.
+
+An `expect` line can also be listed under `Not checked`: FlintAM read none of its records after a call, so it can't say whether the line holds. It reads up to ten records of a type that nothing links to.
 
 Exceptions are often the most interesting thing in the file, because no error code marks them. Read each one as a question: is this what the system should do?
 

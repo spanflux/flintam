@@ -32,6 +32,7 @@ from flint.tool.rulesfile import (
     read_rules,
     read_start,
     surprise_line,
+    unchecked_line,
     write_evidence,
     write_rules,
 )
@@ -155,6 +156,10 @@ def _learn_and_write(config: ServiceConfig, schema: Schema, expects, adapter, se
             print(f"  {surprise_line(s)}")
     else:
         print("No surprises.")
+    if result.unchecked:
+        print("Not checked:")
+        for ex in result.unchecked:
+            print(f"  {unchecked_line(ex)}")
     print(f"Rules: {rules}\nEvidence: {config.folder / EVIDENCE_NAME}")
     if result.stopped:
         print(f"Stopped early: {result.stopped}. The rules file holds what was learned before it.")

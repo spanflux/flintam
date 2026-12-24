@@ -60,6 +60,7 @@ INVENT_SHARE = 0.85  # invented tests stop here when expects are left to search 
 ORDER_SHARE = 0.5  # of the calls left after the tests, for making two steps in both orders
 ORDER_KEPT = 0.15  # of the budget, for that when learning was cut short
 LOOK_SHARE = 0.05  # of the budget, for reading records a call has no reason to change
+UNLINKED_MOST = 10  # records of a type that nothing leads to are read around a call up to this many
 START = "(start)"  # the call named by an expect broken in the reset state
 
 
@@ -102,6 +103,7 @@ class LearnResult:
     check_calls: int = 0  # calls used by the start and the check (memory's rules back in use)
     further: dict[str, tuple[str, ...]] = field(default_factory=dict)  # call -> the types it changes unnamed
     makes: dict[str, tuple[str, ...]] = field(default_factory=dict)  # call -> the types it makes unnamed
+    unchecked: tuple[Expect, ...] = ()  # expects whose records were never read after a call
 
 
 def _show(call: Call, state: State, schema: Schema) -> str:
@@ -194,6 +196,9 @@ class _Mind:
         self.remembered: set[str] = set()  # calls an earlier run learned about
         self.looked = 0  # calls used for looking around
         self.looked_at: set[tuple] = set()  # what was looked around already
+        self.unlinked = self._unlinked()
+        self.unlinked_read: set[str] = set()  # those of them that were read after a call
+        self.unlinked_cost = 0  # calls used for that while learning
         self.known: dict[str, tuple[list, Learned]] = {}  # call -> the evidence learned from, and what
         self.world, self.learned = self._learn_all()
         self._flag()
@@ -390,6 +395,8 @@ class _Mind:
                     aside, cut = self._read_further(call, state, touched)
                 if cut is None and look and 200 <= out.code < 300:
                     cut = self._look_around(call, state, touched, aside, look)
+                if cut is None and self.unlinked and 200 <= out.code < 300:
+                    cut = self._look_unlinked(call, state, new_state, touched, aside, watch)
             t = Transition(call, state, out.code, after, frozenset(touched), n, at, aside)
             if aside:
                 new_state = left_by(t)
@@ -446,6 +453,18 @@ class _Mind:
             return None
         return key
 
+    def _unlinked(self) -> tuple[str, ...]:
+        """The types with an expect that nothing leads to: no call names a
+        record of theirs, or one that points at or from it. A call can change
+        those too, such as the shelf the ordered goods lie on."""
+        linked: set[str] = set()
+        for sig in self.schema.calls:
+            near = {p.type for p in sig.params if p.kind == "record"}
+            near |= {f.target for typ in near for f in self.schema.record(typ).fields if f.kind == "ref"}
+            linked |= near | {r.name for r in self.schema.records
+                              if any(f.kind == "ref" and f.target in near for f in r.fields)}
+        return tuple(typ for typ in dict.fromkeys(ex.type for ex in self.expects) if typ not in linked)
+
     def _around(self, call: Call, state: State) -> dict[str, list[int]]:
         """The records that point at one the call names, or at one of those
         beside it: type -> ids. A type that could have such records is there
@@ -497,6 +516,51 @@ class _Mind:
                     self._goes_further(call, typ, old)
         if changed:
             self.say(f"{call.name} also changes {' and '.join(sorted(changed))} records it doesn't name.")
+        return None
+
+    def _look_unlinked(self, call: Call, state: State, new: State, touched: set[Ref], aside: State,
+                       watch: tuple[Expect, ...]):
+        """Read the records that have an expect and that nothing leads to:
+        after every call while that expect is searched for, and otherwise the
+        first time a call makes these changes to records in this state, as
+        long as a share of the budget lasts. What changed is added to `aside`.
+        Returns what cut it short, if anything."""
+        named = reach(call, state, self.schema)
+        words = {typ: [f.name for f in self.schema.record(typ).fields if f.kind in ("word", "bool")]
+                 for typ, _ in named}
+        was = tuple(tuple(s.get(typ, {}).get(rid, {}).get(f) for f in words[typ])
+                    for s in (state, new) for typ, rid in named)
+        searched = {ex.type for ex in watch}
+        for typ in self.unlinked:
+            known = state.get(typ, {})
+            left = [rid for rid in sorted(known) if (typ, rid) not in touched and rid not in aside.get(typ, {})]
+            if len(known) > UNLINKED_MOST:
+                continue
+            if known and not left:
+                self.unlinked_read.add(typ)
+                continue
+            key, cost = (typ, call.name, was), 1 + len(left)
+            if typ not in searched:
+                if key in self.looked_at or self.unlinked_cost + cost > self.look_share * self.max_calls:
+                    continue
+                self.unlinked_cost += cost
+            try:
+                ids = self.io.list(typ)
+                for rid in left + sorted(set(ids) - set(known)):
+                    if (typ, rid) in touched or rid in aside.get(typ, {}):
+                        continue
+                    rec = self.io.read((typ, rid)) if rid in ids else None
+                    if rec == known.get(rid):
+                        continue
+                    aside.setdefault(typ, {})[rid] = rec
+                    if rid in known:
+                        self._goes_further(call, typ, known[rid])
+                    else:
+                        self.makes.setdefault(call.name, set()).add(typ)
+            except (BudgetSpent, AdapterError) as e:
+                return e
+            self.looked_at.add(key)
+            self.unlinked_read.add(typ)
         return None
 
     def _tied(self, call: Call, typ: str, rec: dict) -> frozenset[str]:
@@ -934,7 +998,8 @@ class _Mind:
     def check_expects(self) -> None:
         """Look in the model for the shortest sequence breaking each expect
         and make it on the system. For the expects still not broken, make
-        short sequences on the system itself, checking after each call."""
+        again the shortest try that was seen to break one, and then short
+        sequences on the system itself, checking after each call."""
         if not self.expects:
             return
         with_expects = World(self.schema, self.world.calls, self.expects)
@@ -953,6 +1018,7 @@ class _Mind:
             self._trace_try("expect", calls)
             self.run_try(calls, watch=self._open())
             self.hindsight()
+        self._break_again()
         if not self._open():
             return
         model = World(self.schema, self.world.calls, self._open())
@@ -966,6 +1032,35 @@ class _Mind:
             self._trace_try("expect", calls)
             self.run_try(calls, watch=watch)
             self.hindsight()
+
+    def _break_again(self) -> None:
+        """An expect can be seen to break while learning, on records no rule
+        can speak of. Make the shortest such try again, to be sure of it."""
+        world = World(self.schema, self.world.calls, self._open())
+        seen: dict[Expect, list[Call]] = {}
+        for ts in self._by_try().values():
+            for k, t in enumerate(ts, 1):
+                for ex in dict.fromkeys(ex for ex, _ in broken(world, left_by(t))):
+                    if ex not in seen or k < len(seen[ex]):
+                        seen[ex] = [t.call for t in ts[:k]]
+        for ex, calls in seen.items():
+            if ex in self.broken:
+                continue
+            self.say(f"Try {len(self.tries) + 1} (expect): {_names(calls)} was seen to break expect "
+                     f"{format_tests(ex.tests)}; making it again.")
+            self._trace_try("expect", calls)
+            self.run_try(calls, watch=self._open(), whole=True)
+            self.hindsight()
+
+    def unchecked(self) -> tuple[Expect, ...]:
+        """The expects that were searched for, but whose records were never
+        read after a call: nothing can be said about them."""
+        if self.only is not None:
+            return ()
+        read = set(self.unlinked_read)
+        for t in self.transitions:
+            read |= {typ for typ, _ in t.touched} | set(t.aside)
+        return tuple(ex for ex in self._open() if ex.type not in read)
 
     def _open(self) -> tuple[Expect, ...]:
         return tuple(ex for ex in dict.fromkeys(self.expects) if ex not in self.broken)
@@ -1101,7 +1196,8 @@ class _Mind:
                            budget_spent, self.start, stopped, frozenset(self.cut),
                            self.recalled, self.checked, frozenset(self.changed), self.check_calls,
                            {name: tuple(sorted(types)) for name, types in sorted(self.further.items())},
-                           {name: tuple(sorted(types)) for name, types in sorted(self.makes.items())})
+                           {name: tuple(sorted(types)) for name, types in sorted(self.makes.items())},
+                           self.unchecked())
 
 
 def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), seed: int = 0,
