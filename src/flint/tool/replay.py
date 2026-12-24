@@ -77,6 +77,14 @@ class _Ids:
     def current(self, typ: str, rid: int) -> int:
         return self.now.get((typ, rid), rid)
 
+    def was(self, typ: str, now: int, recorded: Value) -> int:
+        """The recorded id of the record a field points to now. When neither
+        that record nor the one the field pointed to has been met, both were
+        made out of sight, and they are the same one."""
+        if recorded is not None and (typ, recorded) not in self.now and (typ, now) not in self.recorded:
+            self.pair(typ, recorded, now)
+        return self.recorded.get((typ, now), now)
+
     def call(self, c: Call) -> Call:
         """The call with the ids its records have now."""
         kinds = {p.name: p for p in self.schema.call(c.name).params}
@@ -113,7 +121,7 @@ def _compare(adapter: Adapter, read, ids: _Ids) -> tuple[RecordChange, ...]:
         for f in ids.schema.record(typ).fields:
             now = got.get(f.name)
             if f.kind == "ref" and now is not None:
-                now = ids.recorded.get((f.target, now), now)
+                now = ids.was(f.target, now, rec.get(f.name))
             if f.name in rec and rec[f.name] != now:
                 out.append(RecordChange(typ, rid, f.name, rec[f.name], now))
     return tuple(out)

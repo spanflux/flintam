@@ -36,6 +36,25 @@ class FreshIds(MemoryAdapter):
         return dataclasses.replace(out, created=(typ, self.next))
 
 
+# every order gets a slip, which no answer names
+SLIPS = SHOP.replace("record order\n", "record slip\n  used bool\nrecord order\n  slip -> slip\n")
+assert SLIPS != SHOP
+
+
+class Slips(FreshIds):
+    def __init__(self, world, start, wrong=False):
+        super().__init__(world, start | {"slip": {1: {"used": False}}})
+        self.wrong = wrong  # hand out the slip that was already there instead of a new one
+
+    def call(self, c):
+        out = super().call(c)
+        if out.created is not None:
+            self.next += 1
+            self.state["slip"][self.next] = {"used": False}
+            self.state["order"][out.created[1]]["slip"] = 1 if self.wrong else self.next
+        return out
+
+
 def recorded(adapter, world, tmp_path):
     result = learn(adapter, world.schema, seed=0, max_calls=500)
     write_evidence(result, tmp_path / "e.jsonl", world.schema)
@@ -93,6 +112,24 @@ def test_a_change_shows_when_ids_change(tmp_path):
     result, tries = recorded(FreshIds(world, START), world, tmp_path)
     r = diff(FreshIds(parse(KEEPS_STOCK), START), result.world, tries, world.schema)
     assert {name for name, _, _ in r.records} == {"cancel"}
+
+
+def test_a_field_that_points_to_a_new_record_nobody_named_is_followed(tmp_path):
+    world = parse(SLIPS)
+    _, tries = recorded(Slips(world, START), world, tmp_path)
+    assert any(o.created for t in tries for o in t.outcomes)
+    assert all(replay_all(Slips(world, START), tries).values())  # the same ids again
+    later = Slips(world, START)
+    later.next = 5000  # as if made at another time
+    assert all(replay_all(later, tries).values())
+
+
+def test_a_field_that_points_to_an_old_record_instead_of_a_new_one_is_a_change(tmp_path):
+    world = parse(SLIPS)
+    _, tries = recorded(Slips(world, START), world, tmp_path)
+    changed = {(s.call.name, ch.type, ch.field) for t in tries
+               for s in replay(Slips(world, START, wrong=True), t) for ch in s.records}
+    assert changed == {("create_order", "order", "slip")}
 
 
 def test_evidence_without_reads_is_compared_by_answer_only(shop, tmp_path):
