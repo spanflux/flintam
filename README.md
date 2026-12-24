@@ -1,5 +1,6 @@
 # FlintAM
 
+<!-- mcp-name: io.github.spanflux/flintam -->
 <!-- mcp-name: io.github.spanflux/flint -->
 
 **AI predicts the probable. FlintAM invents the new.**

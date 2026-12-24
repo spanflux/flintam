@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.spanflux/flint",
+  "name": "io.github.spanflux/flintam",
   "title": "FlintAM",
   "description": "FlintAM learns the rules of anything it can try and remembers all it finds.",
   "repository": {
