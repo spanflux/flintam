@@ -1,0 +1,514 @@
+{
+ "services": {
+  "shop": {
+   "questions": 30,
+   "runs": [
+    {
+     "seed": 0,
+     "calls": 1000,
+     "score": [
+      30,
+      30
+     ],
+     "check_calls": 83,
+     "check_share": 0.083,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 1,
+     "calls": 1000,
+     "score": [
+      30,
+      30
+     ],
+     "check_calls": 82,
+     "check_share": 0.082,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 2,
+     "calls": 1000,
+     "score": [
+      30,
+      30
+     ],
+     "check_calls": 82,
+     "check_share": 0.082,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 3,
+     "calls": 1000,
+     "score": [
+      30,
+      30
+     ],
+     "check_calls": 83,
+     "check_share": 0.083,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 4,
+     "calls": 1000,
+     "score": [
+      30,
+      30
+     ],
+     "check_calls": 86,
+     "check_share": 0.086,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 5,
+     "calls": 1000,
+     "score": [
+      30,
+      30
+     ],
+     "check_calls": 82,
+     "check_share": 0.082,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 6,
+     "calls": 1000,
+     "score": [
+      30,
+      30
+     ],
+     "check_calls": 82,
+     "check_share": 0.082,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 7,
+     "calls": 1000,
+     "score": [
+      30,
+      30
+     ],
+     "check_calls": 87,
+     "check_share": 0.087,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    }
+   ],
+   "same_on_every_seed": 30,
+   "fixed_bugs": [
+    {
+     "bug": "b1",
+     "call": "pay",
+     "seen_in_run_1": true,
+     "called_changed": true,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b2",
+     "call": "refund",
+     "seen_in_run_1": true,
+     "called_changed": true,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b3",
+     "call": "apply_coupon",
+     "seen_in_run_1": true,
+     "called_changed": true,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b4",
+     "call": "ship",
+     "seen_in_run_1": false,
+     "called_changed": false,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b5",
+     "call": "create_order",
+     "seen_in_run_1": true,
+     "called_changed": true,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b6",
+     "call": "cancel",
+     "seen_in_run_1": false,
+     "called_changed": false,
+     "others_called_changed": []
+    }
+   ]
+  },
+  "booking": {
+   "questions": 30,
+   "runs": [
+    {
+     "seed": 0,
+     "calls": 1000,
+     "score": [
+      29,
+      29
+     ],
+     "check_calls": 111,
+     "check_share": 0.111,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 1,
+     "calls": 1000,
+     "score": [
+      28,
+      28
+     ],
+     "check_calls": 144,
+     "check_share": 0.144,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 2,
+     "calls": 1000,
+     "score": [
+      30,
+      30
+     ],
+     "check_calls": 129,
+     "check_share": 0.129,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 3,
+     "calls": 1000,
+     "score": [
+      28,
+      28
+     ],
+     "check_calls": 111,
+     "check_share": 0.111,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 4,
+     "calls": 1000,
+     "score": [
+      29,
+      29
+     ],
+     "check_calls": 134,
+     "check_share": 0.134,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 5,
+     "calls": 1000,
+     "score": [
+      27,
+      27
+     ],
+     "check_calls": 110,
+     "check_share": 0.11,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 6,
+     "calls": 1000,
+     "score": [
+      27,
+      27
+     ],
+     "check_calls": 130,
+     "check_share": 0.13,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 7,
+     "calls": 1000,
+     "score": [
+      28,
+      28
+     ],
+     "check_calls": 133,
+     "check_share": 0.133,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    }
+   ],
+   "same_on_every_seed": 25,
+   "fixed_bugs": [
+    {
+     "bug": "b1",
+     "call": "claim",
+     "seen_in_run_1": true,
+     "called_changed": true,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b2",
+     "call": "release",
+     "seen_in_run_1": false,
+     "called_changed": false,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b3",
+     "call": "request_hold",
+     "seen_in_run_1": false,
+     "called_changed": false,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b4",
+     "call": "confirm",
+     "seen_in_run_1": false,
+     "called_changed": true,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b5",
+     "call": "cancel_booking",
+     "seen_in_run_1": true,
+     "called_changed": true,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b6",
+     "call": "place",
+     "seen_in_run_1": false,
+     "called_changed": false,
+     "others_called_changed": []
+    }
+   ]
+  },
+  "workspace": {
+   "questions": 30,
+   "runs": [
+    {
+     "seed": 0,
+     "calls": 1000,
+     "score": [
+      27,
+      27
+     ],
+     "check_calls": 109,
+     "check_share": 0.109,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 1,
+     "calls": 1000,
+     "score": [
+      27,
+      26
+     ],
+     "check_calls": 116,
+     "check_share": 0.116,
+     "wrongly_changed": [],
+     "score_after": [
+      28,
+      27
+     ]
+    },
+    {
+     "seed": 2,
+     "calls": 1000,
+     "score": [
+      26,
+      25
+     ],
+     "check_calls": 120,
+     "check_share": 0.12,
+     "wrongly_changed": [],
+     "score_after": [
+      27,
+      26
+     ]
+    },
+    {
+     "seed": 3,
+     "calls": 1000,
+     "score": [
+      26,
+      25
+     ],
+     "check_calls": 116,
+     "check_share": 0.116,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 4,
+     "calls": 1000,
+     "score": [
+      25,
+      24
+     ],
+     "check_calls": 112,
+     "check_share": 0.112,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 5,
+     "calls": 867,
+     "score": [
+      24,
+      24
+     ],
+     "check_calls": 119,
+     "check_share": 0.137,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 6,
+     "calls": 867,
+     "score": [
+      29,
+      29
+     ],
+     "check_calls": 132,
+     "check_share": 0.152,
+     "wrongly_changed": [],
+     "score_after": [
+      30,
+      30
+     ]
+    },
+    {
+     "seed": 7,
+     "calls": 1000,
+     "score": [
+      27,
+      26
+     ],
+     "check_calls": 111,
+     "check_share": 0.111,
+     "wrongly_changed": [],
+     "score_after": [
+      28,
+      28
+     ]
+    }
+   ],
+   "same_on_every_seed": 18,
+   "fixed_bugs": [
+    {
+     "bug": "b1",
+     "call": "decline",
+     "seen_in_run_1": true,
+     "called_changed": true,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b2",
+     "call": "change_role",
+     "seen_in_run_1": true,
+     "called_changed": true,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b3",
+     "call": "revoke",
+     "seen_in_run_1": false,
+     "called_changed": true,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b4",
+     "call": "accept",
+     "seen_in_run_1": false,
+     "called_changed": false,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b5",
+     "call": "invite",
+     "seen_in_run_1": true,
+     "called_changed": true,
+     "others_called_changed": []
+    },
+    {
+     "bug": "b6",
+     "call": "remove_member",
+     "seen_in_run_1": false,
+     "called_changed": false,
+     "others_called_changed": []
+    }
+   ]
+  }
+ }
+}

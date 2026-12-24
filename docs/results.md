@@ -172,21 +172,21 @@ An earlier run, on Dec 10, 2026, came out differently: the agent found 42 of 54 
 
 ### The question test
 
-The bug counts measure finding bugs. The question test measures something closer to what FlintAM is for: knowing how a system behaves. For each service, FlintAM first learns by experiment. It then answers 30 questions without the service. Each question is a call sequence from a reset, and FlintAM predicts the last call's status and every record change. The answers are checked against the real service. Run it with `flint bench --questions --memory` (free, 3 seeds).
+The bug counts measure finding bugs. The question test measures something closer to what FlintAM is for: knowing how a system behaves. For each service, FlintAM first learns by experiment. It then answers 30 questions without the service. Each question is a call sequence from a reset, and FlintAM predicts the last call's status and every record change. The answers are checked against the real service. Run it with `flint bench --questions --memory --seeds 8` (free).
 
 | Service | Whole answer right | Same answer on every seed |
 |---|---|---|
-| shop | 90/90 | 30/30 |
-| booking | 87/90 | 27/30 |
-| workspace | 87/90 | 28/30 |
+| shop | 240/240 | 30/30 |
+| booking | 226/240 | 25/30 |
+| workspace | 206/240 | 18/30 |
 
-In all, 264 of 270 (98%) are right.
+In all, 672 of 720 (93%) are right, measured on Dec 24, 2026 with version 0.1.11. We used to publish 264 of 270 (98%), measured on Dec 15 with only three seeds; more seeds give a fairer number.
 
-Memory: a second run on the unchanged service rechecks what FlintAM remembered in 9% to 15% of the first run's calls. It wrongly calls nothing changed. One planted bug was fixed between runs: FlintAM reported 10 of the 10 it had seen in run 1 as changed, and 3 of the 8 it hadn't seen. It never named a wrong call as changed.
+Memory, measured on Dec 15 with three seeds: a second run on the unchanged service rechecks what FlintAM remembered in 9% to 15% of the first run's calls. It wrongly calls nothing changed. One planted bug was fixed between runs: FlintAM reported 10 of the 10 it had seen in run 1 as changed, and 3 of the 8 it hadn't seen. It never named a wrong call as changed.
 
 Library of rule shapes (`flint bench --experience`): FlintAM learns two services, then a third with their name-free shapes. Over 3 rotations and 3 seeds, the best score with the library was higher in 8 of 9 runs (workspace 17 to 23 of 30 became 27 to 28; shop seed 1 was 1 lower). Calls to 95% of the score without the library were fewer in 4 of 9 runs and halved in 2, both on the workspace; on the shop they were higher every time. So the library makes FlintAM learn a new system more completely. It does not yet make it learn faster.
 
-The result files are in [evidence/software](../evidence/software/): `release-software.json`, `release-questions.json`, `release-experience-3.json`, and the coding agent's `agent-release.json` (Dec 21), `agent-3-alone.json` and `agent-3-flint.json` (Dec 10).
+The result files are in [evidence/software](../evidence/software/): `release-software.json`, `questions-8-seeds.json` (Dec 24), `release-questions.json` (Dec 15), `release-experience-3.json`, and the coding agent's `agent-release.json` (Dec 21), `agent-3-alone.json` and `agent-3-flint.json` (Dec 10).
 
 To run it yourself (FlintAM and Schemathesis only; the coding agent costs money and runs only when named):
 
