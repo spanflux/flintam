@@ -187,7 +187,7 @@ In GitHub Actions, the FlintAM diff action does this on every pull request. It s
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: spanflux/flintam@v0.1.10
+- uses: spanflux/flintam@v0.1.11
   with:
     start: python app.py --port 8000
     ready-url: http://127.0.0.1:8000/users
