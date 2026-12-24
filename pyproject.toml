@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flint-am"
-version = "0.1.9"
+version = "0.1.10"
 description = "FlintAM learns the rules of anything it can try and remembers all it finds."
 readme = "README.md"
 license = "Apache-2.0"
