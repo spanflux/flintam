@@ -12,9 +12,14 @@ A held app's rules and crash calls go only to OUT/held, which the scheduled
 workflow never uploads: the log, the notes and the rest of OUT name the app, not
 the call, so a crash reaches its project privately first.
 
-Nothing is cut when nothing changed since the latest version. --write saves
-the version with the project's secret key (FLINT_SERVICE_KEY); --sql writes
-the same as SQL to apply by hand. Without either, nothing leaves this machine.
+Nothing is cut when nothing changed since the latest version. An app that has
+stopped working keeps its earlier rules. A changed version is compared with the
+latest one on the sample services: if it is clearly worse, nothing is saved and
+the run fails (exit 3), since every new run starts from the newest version.
+--write saves the version with the project's secret key
+(FLINT_SERVICE_KEY); --sql writes the same as SQL to apply by hand. Without
+either, nothing leaves this machine. --from saves a cut a person has reviewed,
+worse or not.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ import subprocess
 import sys
 import tomllib
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from importlib import metadata
@@ -41,6 +47,9 @@ from flint.records.shapes import library, shapes_of
 SAMPLES = ("shop", "booking", "workspace")  # held out: scored on, never learned into the mind
 BUDGET = 2500  # calls per public app, as in the bug hunt
 SCORE_BUDGET = 1000
+CHECK_SEEDS = 16  # runs on each sample service from each version, when the two are compared
+WORSE_SHARE = 0.01  # clearly worse: at least this share of the answers lost,
+WORSE_CHANCE = 0.05  # and a loss that size less likely than this between equally good versions
 HELD = "held"  # OUT/held: held apps in full; the workflow leaves it out of the upload
 
 
@@ -62,6 +71,14 @@ def crash_calls(world: World) -> list[str]:
 
 def case_count(world: World) -> int:
     return sum(len(r.cases) for r in world.calls)
+
+
+def stopped_working(was: str, now: str) -> bool:
+    """Whether fewer than half the calls that worked in an app's earlier rules work in its new
+    ones: a token or a seed that failed, not a new version of the app."""
+    from flint.records.lang import parse
+    before, after = (sum(any(c.code < 400 for c in r.cases) for r in parse(t).calls) for t in (was, now))
+    return after < before / 2
 
 
 def read_worlds(path: Path) -> list[dict]:
@@ -125,21 +142,26 @@ def learn_world(w: dict, budget: int, say=print) -> System:
                   config.schema_file.read_text(), mind.spec_hash(doc) if doc else None, crashes, held)
 
 
+def _exam(name: str):
+    """A sample service's question test: the questions, the true answers and its start."""
+    from flint.bench.software.questions import _read_all, ask, make_questions
+    from flint.bench.software.services import adapter_for, start_service, true_world
+    world = true_world(name)
+    with start_service(name) as svc:
+        adapter = adapter_for(name, svc.url)
+        adapter.reset()
+        start = _read_all(adapter, world.schema)
+        questions = make_questions(world, start)
+        return questions, ask(adapter, world.schema, questions), start
+
+
 def score(lib: Counter, budget: int = SCORE_BUDGET, say=print) -> dict:
     """On each held-out sample service, seed 0: the best question-test score and
     the calls to reach 95% of the best score without the library, with and without it."""
-    from flint.bench.software.questions import _read_all, ask, make_questions
     from flint.bench.software.run_questions import _calls_to, _curve
-    from flint.bench.software.services import adapter_for, start_service, true_world
     out = {}
     for name in SAMPLES:
-        world = true_world(name)
-        with start_service(name) as svc:
-            adapter = adapter_for(name, svc.url)
-            adapter.reset()
-            start = _read_all(adapter, world.schema)
-            questions = make_questions(world, start)
-            truth = ask(adapter, world.schema, questions)
+        questions, truth, start = _exam(name)
         blank = _curve(name, 0, budget, None, questions, truth, start)
         withlib = _curve(name, 0, budget, lib or None, questions, truth, start)
         best = max((r for _, r in blank), default=0)
@@ -149,6 +171,60 @@ def score(lib: Counter, budget: int = SCORE_BUDGET, say=print) -> dict:
                      "calls_with_mind": _calls_to(withlib, 0.95 * best)}
         say(f"score {name}: {out[name]}")
     return out
+
+
+def right_answers(service: str, seed: int, budget: int, lib: Counter) -> tuple[int, int]:
+    """(whole answers right, questions) from the finished rules of a run that starts from lib:
+    what a user ends up with, where score() looks at the rules while they are being learned."""
+    from flint.bench.software.questions import answer
+    from flint.bench.software.questions import score as count_right
+    from flint.bench.software.run_questions import _learn
+    questions, truth, start = _exam(service)
+    result, _ = _learn(service, seed, budget, library=lib or None)
+    return count_right([answer(result.world, start, q) for q in questions], truth)[1], len(questions)
+
+
+def clearly_worse(changes: list[int], questions: int) -> bool:
+    """Whether a new version loses answers, from each pair of runs' change in right answers
+    (new minus live, same service and seed). Two equally good versions give changes that could
+    as well have the other sign, so this counts, exactly, how often flipping signs at random
+    loses as many answers."""
+    lost = -sum(changes)
+    if lost < WORSE_SHARE * questions:
+        return False
+    sums = Counter({0: 1})
+    for d in changes:
+        flipped: Counter = Counter()
+        for total, ways in sums.items():
+            flipped[total + d] += ways
+            flipped[total - d] += ways
+        sums = flipped
+    return sum(ways for total, ways in sums.items() if total >= lost) < WORSE_CHANCE * 2 ** len(changes)
+
+
+def compare(live: Counter, new: Counter, number: str, seeds: int = CHECK_SEEDS,
+            budget: int = SCORE_BUDGET, workers: int | None = None, say=print) -> dict:
+    """The new library against the live version's (its number: number), on this engine: the same
+    runs on the sample services from each, and whether the new one is clearly worse."""
+    runs = [(name, seed, budget, lib) for name in SAMPLES for seed in range(seeds) for lib in (live, new)]
+    if workers == 1:
+        results = [right_answers(*r) for r in runs]
+    else:
+        with ProcessPoolExecutor(workers) as pool:
+            results = list(pool.map(right_answers, *zip(*runs)))
+    services: dict = {}
+    changes = []
+    for (name, *_), (was, n), (now, _) in zip(runs[::2], results[::2], results[1::2]):
+        row = services.setdefault(name, {"questions": 0, "live": 0, "new": 0})
+        row["questions"] += n
+        row["live"] += was
+        row["new"] += now
+        changes.append(now - was)
+    total = {k: sum(row[k] for row in services.values()) for k in ("questions", "live", "new")}
+    worse = clearly_worse(changes, total["questions"])
+    say(f"check: {total['new']} of {total['questions']} whole answers right with the new version, "
+        f"{total['live']} with the live v{number}; the new one is {'clearly' if worse else 'not'} worse")
+    return {"against": number, "seeds": seeds, "services": services, "worse": worse}
 
 
 def lib_json(lib: Counter) -> list[dict]:
@@ -326,6 +402,7 @@ def run(out: Path, worlds_file: Path, only: list[str] | None, h: Hosted | None,
     learned_dir = out / "learned"  # each app as soon as it is learned, so a rerun resumes
     learned_dir.mkdir(parents=True, exist_ok=True)
     held_dir = out / HELD  # a held app's rules and crash calls: never uploaded
+    old = {s["name"]: s for s in (before or {}).get("systems", [])}
     systems, failed = [], []
     for w in worlds:
         cached = next((d / f"{w['name']}.json" for d in (learned_dir, held_dir)
@@ -336,6 +413,8 @@ def run(out: Path, worlds_file: Path, only: list[str] | None, h: Hosted | None,
             continue
         try:
             s = learn_world(w, BUDGET, say)
+            if not s.held and w["name"] in old and stopped_working(old[w["name"]]["rules"], s.rules):
+                raise RuntimeError("most of its calls stopped working")
         except Exception as e:  # one app failing never stops the cut
             failed.append((w["name"], str(e)))
             say(f"{w['name']}: couldn't learn it this time: {e}")
@@ -345,7 +424,6 @@ def run(out: Path, worlds_file: Path, only: list[str] | None, h: Hosted | None,
         else:
             (learned_dir / f"{w['name']}.json").write_text(json.dumps(s.__dict__))
         systems.append(s)
-    old = {s["name"]: s for s in (before or {}).get("systems", [])}
     published, held = [], []
     for s in systems:
         (held if s.held else published).append(s)
@@ -366,6 +444,7 @@ def run(out: Path, worlds_file: Path, only: list[str] | None, h: Hosted | None,
         say("Nothing changed since the latest version: no cut.")
         return None
     number = next_number((before or {}).get("number"))
+    check = compare(mind.library(before), lib, before["number"], say=say) if before else None
     scores = score(lib, say=say)
     text = notes(number, kept, held, lib, before, scores, failed)
     rows = [{"name": s.name, "source": s.source, "spec_hash": s.spec_hash,
@@ -376,6 +455,8 @@ def run(out: Path, worlds_file: Path, only: list[str] | None, h: Hosted | None,
            "systems": rows,
            "held": [{"name": s.name} for s in held],
            "failed": [{"name": n, "why": why} for n, why in failed]}
+    if check:
+        cut["check"] = check
     (out / "systems").mkdir(parents=True, exist_ok=True)
     (out / "version.json").write_text(json.dumps(cut, indent=1))
     (out / "notes.md").write_text(text)
@@ -410,6 +491,10 @@ def main(argv=None) -> int:
         return 1
     if cut is None:
         return 0
+    if cut.get("check", {}).get("worse") and not a.reviewed:
+        print(f"FlintAM mind v{cut['version']['number']} is clearly worse than v{cut['check']['against']}, "
+              f"the live version. Nothing was saved. To save it after a review, use --from.", file=sys.stderr)
+        return 3
     if a.sql:
         Path(a.sql).write_text(as_sql(cut))
         print(f"Wrote the cut as SQL to {a.sql}.")

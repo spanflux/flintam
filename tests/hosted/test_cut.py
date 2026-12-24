@@ -325,3 +325,188 @@ def test_a_whole_save_deletes_nothing():
     h = _Hosted()
     cut.write(h, _cut_dict(), say=lambda *_: None)
     assert not any(m == "DELETE" for m, p, b in h.calls)
+
+
+# whole answers right of 30 on seeds 0 to 15, engine 0.1.11, 1,000 calls (measured Dec 24, 2026)
+_NOTHING = {"booking": [29, 28, 30, 28, 29, 27, 27, 28, 30, 30, 29, 30, 29, 29, 29, 30],
+            "workspace": [27, 26, 25, 25, 24, 24, 29, 26, 25, 24, 26, 27, 26, 27, 25, 25]}
+_MIND_01 = {"booking": [30, 29, 28, 30, 28, 28, 29, 29, 28, 29, 28, 29, 29, 28, 29, 29],
+            "workspace": [28, 28, 28, 29, 27, 27, 27, 28, 25, 26, 27, 29, 26, 27, 24, 27]}
+_MIND_02 = {"booking": [29, 28, 29, 28, 29, 30, 29, 26, 28, 29, 29, 30, 29, 29, 29, 29],
+            "workspace": [29, 28, 26, 29, 27, 28, 29, 28, 29, 27, 29, 25, 25, 27, 28, 29]}
+
+
+def _changes(live, new):
+    return [n - o for s in live for o, n in zip(live[s], new[s])] + [0] * 16  # the shop: 30 every time
+
+
+def test_a_mind_that_holds_nothing_is_clearly_worse_than_a_real_one():
+    assert cut.clearly_worse(_changes(_MIND_02, _NOTHING), 1440)
+
+
+def test_two_versions_as_good_as_each_other_are_not_worse_either_way():
+    assert not cut.clearly_worse(_changes(_MIND_01, _MIND_02), 1440)
+    assert not cut.clearly_worse(_changes(_MIND_02, _MIND_01), 1440)
+    assert not cut.clearly_worse([0] * 48, 1440)
+
+
+def test_a_drop_that_chance_explains_or_that_is_tiny_is_not_clearly_worse():
+    assert not cut.clearly_worse([-20] + [0] * 47, 1440)  # one unlucky run
+    assert not cut.clearly_worse([-1] * 10 + [0] * 38, 1440)  # steady, but under 1 answer in 100
+    assert cut.clearly_worse([-1] * 20 + [0] * 28, 1440)  # steady, and big enough to matter
+
+
+def test_the_comparison_gives_both_versions_the_same_runs(monkeypatch):
+    live, new = Counter({"live": 1}), Counter({"new": 1})
+    seen = []
+
+    def right(service, seed, budget, lib):
+        seen.append((service, seed, budget, next(iter(lib))))
+        return (20 if lib is new else 25), 30
+
+    monkeypatch.setattr(cut, "right_answers", right)
+    said = []
+    check = cut.compare(live, new, "0.1", seeds=8, budget=500, workers=1, say=said.append)
+    assert len(seen) == 3 * 8 * 2 and {b for _, _, b, _ in seen} == {500}
+    assert {(s, n) for s, n, _, lib in seen if lib == "live"} == {(s, n) for s, n, _, lib in seen if lib == "new"}
+    assert check == {"against": "0.1", "seeds": 8, "worse": True,
+                     "services": {s: {"questions": 240, "live": 200, "new": 160} for s in cut.SAMPLES}}
+    assert any("480 of 720" in line and "600" in line and "v0.1" in line for line in said)
+
+
+def test_the_comparison_runs_for_real_in_separate_processes(monkeypatch):
+    monkeypatch.setattr(cut, "SAMPLES", ("shop",))
+    lib = library([SHOP])
+    check = cut.compare(lib, lib, "0.1", seeds=1, budget=60, workers=2, say=lambda *_: None)
+    shop = check["services"]["shop"]
+    assert shop["questions"] == 30 and 0 < shop["live"] == shop["new"] <= 30 and not check["worse"]
+
+
+class _Live:
+    """A hosted mind whose latest version is 0.1, holding one shape-free app."""
+
+    def __init__(self, systems=()):
+        self.systems = list(systems)
+
+    def read(self, table, query):
+        if table == "mind_versions":
+            return [{"id": "v", "number": "0.1", "library": cut.lib_json(library([SHOP])) if self.systems else []}]
+        return self.systems
+
+
+def _checked_run(tmp_path, monkeypatch, worse, live):
+    monkeypatch.setattr(cut, "learn_world", lambda w, budget, say=print: _system(w["name"]))
+    monkeypatch.setattr(cut, "score", lambda lib, budget=0, say=print: {})
+    compared = []
+
+    def compare(old, new, number, say=print):
+        compared.append((old, new, number))
+        return {"against": number, "seeds": 16, "services": {}, "worse": worse}
+
+    monkeypatch.setattr(cut, "compare", compare)
+    worlds = tmp_path / "worlds.toml"
+    worlds.write_text('[[world]]\nname = "shop"\nsource = "the sample shop"\nfolder = "."\naddress = "x"\n')
+    return cut.run(tmp_path / "out", worlds, None, live, say=lambda *_: None), compared
+
+
+def test_a_run_compares_the_new_version_with_the_live_one(tmp_path, monkeypatch):
+    result, compared = _checked_run(tmp_path, monkeypatch, True, _Live())
+    assert compared == [(Counter(), library([SHOP]), "0.1")]
+    assert result["check"]["worse"]
+    assert json.loads((tmp_path / "out" / "version.json").read_text())["check"] == result["check"]
+
+
+def test_nothing_to_compare_on_a_first_version_or_without_a_change(tmp_path, monkeypatch):
+    first, compared = _checked_run(tmp_path, monkeypatch, True, None)
+    assert "check" not in first and compared == []
+    same = _Live([{"name": "shop", "rules": _true_text("shop"), "cases": 24}])
+    assert _checked_run(tmp_path, monkeypatch, True, same) == (None, [])
+
+
+def _main(tmp_path, monkeypatch, worse, *args):
+    c = dict(_cut_dict(), check={"against": "0.1", "seeds": 16, "services": {}, "worse": worse})
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "version.json").write_text(json.dumps(c))
+    saved = []
+    monkeypatch.setenv("FLINT_SERVICE_KEY", "test-key")
+    monkeypatch.setattr(cut, "run", lambda *a, **k: c)
+    monkeypatch.setattr(cut, "write", lambda h, cut_, say=print: saved.append(cut_) or "vid")
+    return cut.main([str(out), *args]), saved
+
+
+def test_a_clearly_worse_version_is_not_saved_and_fails_the_run(tmp_path, monkeypatch, capsys):
+    code, saved = _main(tmp_path, monkeypatch, True, "--write")
+    assert code == 3 and saved == []
+    err = capsys.readouterr().err
+    assert "v0.2" in err and "v0.1" in err and "Nothing was saved" in err
+
+
+def test_a_worse_version_is_not_written_as_sql_and_fails_a_trial_too(tmp_path, monkeypatch):
+    sql = tmp_path / "v.sql"
+    assert _main(tmp_path, monkeypatch, True, "--sql", str(sql))[0] == 3 and not sql.exists()
+    (tmp_path / "out" / "version.json").unlink()
+    (tmp_path / "out").rmdir()
+    assert _main(tmp_path, monkeypatch, True)[0] == 3
+
+
+def test_a_version_that_is_not_worse_is_saved(tmp_path, monkeypatch):
+    code, saved = _main(tmp_path, monkeypatch, False, "--write")
+    assert code == 0 and len(saved) == 1
+
+
+def test_a_person_who_reviewed_a_worse_version_can_still_save_it(tmp_path, monkeypatch):
+    code, saved = _main(tmp_path, monkeypatch, True, "--write", "--from")
+    assert code == 0 and len(saved) == 1
+
+
+def _refused(text):
+    """The same calls, every one refused: what a run learns once an app stops taking its token."""
+    out, inside = [], False
+    for line in text.splitlines():
+        if line.startswith("call "):
+            out += [line, "  else -> 401"]
+            inside = True
+        elif not (inside and line.startswith(" ")):
+            inside = False
+            out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def _one_works(text):
+    """All but the first call refused."""
+    head, _, rest = text.partition("\ncall ")
+    first, _, others = rest.partition("\ncall ")
+    return head + "\ncall " + first + _refused("\ncall " + others)
+
+
+def test_an_app_that_stopped_working_is_told_from_one_that_changed():
+    text = _true_text("shop")
+    assert cut.stopped_working(text, _refused(text)) and cut.stopped_working(text, _one_works(text))
+    assert not cut.stopped_working(text, text)
+    assert not cut.stopped_working(_refused(text), text)
+
+
+def _relearned(tmp_path, monkeypatch, rules, held=()):
+    s = _system(held=held)
+    s.rules = rules
+    monkeypatch.setattr(cut, "learn_world", lambda w, budget, say=print: s)
+    monkeypatch.setattr(cut, "score", lambda lib, budget=0, say=print: {})
+    monkeypatch.setattr(cut, "compare", lambda *a, **k: {"against": "0.1", "worse": False})
+    worlds = tmp_path / "worlds.toml"
+    worlds.write_text('[[world]]\nname = "shop"\nsource = "the sample shop"\nfolder = "."\naddress = "x"\n')
+    live = _Live([{"name": "shop", "rules": _true_text("shop"), "cases": 24}])
+    said = []
+    return cut.run(tmp_path / "out", worlds, None, live, say=said.append), said
+
+
+def test_an_app_that_stopped_working_keeps_its_earlier_rules(tmp_path, monkeypatch):
+    result, said = _relearned(tmp_path, monkeypatch, _refused(_true_text("shop")))
+    assert result is None  # the earlier rules stay, so nothing changed
+    assert any("shop" in line and "stopped working" in line for line in said)
+    assert not (tmp_path / "out" / "learned" / "shop.json").exists()  # a rerun tries it again
+
+
+def test_a_new_crash_is_still_held_when_the_rest_stopped_working(tmp_path, monkeypatch):
+    _relearned(tmp_path, monkeypatch, _refused(_true_text("shop")), held=["refund"])
+    assert (tmp_path / "out" / cut.HELD / "shop.json").is_file()

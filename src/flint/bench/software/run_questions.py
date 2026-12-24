@@ -28,11 +28,11 @@ FIXED_BUDGET_SHARE = 0.2  # a second run on a fixed service gets this share of t
 
 
 def _learn(service: str, seed: int, max_calls: int, memory: Memory | None = None,
-           fixed: frozenset[str] = frozenset()) -> tuple[LearnResult, int]:
+           fixed: frozenset[str] = frozenset(), library=None) -> tuple[LearnResult, int]:
     with start_service(service, fixed) as svc, CountingProxy(svc.url, limit=max_calls) as proxy:
         adapter = adapter_for(service, proxy.url)
         result = learn(adapter, adapter.schema, true_world(service).expects, seed=seed,
-                       max_calls=max_calls, memory=memory)
+                       max_calls=max_calls, memory=memory, library=library)
         return result, proxy.calls
 
 

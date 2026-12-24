@@ -1,5 +1,6 @@
 # The FlintAM mind's scheduled learner: learns the public apps in mind/worlds.toml,
-# scores the result on the sample services and cuts a version when anything changed.
+# scores the result on the sample services and cuts a version when anything changed,
+# unless it is clearly worse than the live one: then nothing is saved and the run fails.
 name: mind
 
 on:
