@@ -32,6 +32,14 @@ def learned_service(served, tmp_path, capsys):
     return running, folder, capsys.readouterr().out
 
 
+def requests_of_a_replay(running, capsys) -> int:
+    """How many requests replaying every try makes: resets, calls and reads."""
+    before = len(running.shop.requests)
+    main(["replay", "--all"])
+    capsys.readouterr()
+    return len(running.shop.requests) - before
+
+
 def test_cli_learn_stopped_by_the_service_still_writes_files(served, tmp_path, capsys):
     running = served()
     running.shop.fail_after = 50
@@ -192,8 +200,8 @@ def test_cli_diff_summary_when_the_service_stops(learned_service, monkeypatch, c
     running, folder, _ = learned_service
     monkeypatch.chdir(folder)
     running.shop.world = parse((TINY / "true.flint").read_text().replace(*WIDENED_CANCEL))
-    tries = read_evidence(folder / "behaviour.evidence.jsonl")
-    running.shop.fail_after = len(running.shop.requests) + sum(len(t.calls) + 1 for t in tries) + 30
+    replay_requests = requests_of_a_replay(running, capsys)
+    running.shop.fail_after = len(running.shop.requests) + replay_requests + 30
     summary = tmp_path / "summary.md"
     assert main(["diff", "--summary", str(summary)]) == 2
     capsys.readouterr()
@@ -348,8 +356,7 @@ def test_cli_diff_when_the_service_stops_during_relearning(learned_service, monk
     running, folder, _ = learned_service
     monkeypatch.chdir(folder)
     running.shop.world = parse((TINY / "true.flint").read_text().replace(*WIDENED_CANCEL))
-    tries = read_evidence(folder / "behaviour.evidence.jsonl")
-    replay_requests = sum(len(t.calls) + 1 for t in tries)  # a reset and the calls
+    replay_requests = requests_of_a_replay(running, capsys)
     before = (folder / "behaviour.flint").read_text()
     for accept in ([], ["--accept"]):
         running.shop.fail_after = len(running.shop.requests) + replay_requests + 30
@@ -465,3 +472,27 @@ def test_cli_learn_stopped_by_hand_still_writes_files(served, tmp_path, capsys, 
     monkeypatch.setattr(HttpAdapter, "call", real)  # the next run starts from it
     assert main(["learn", str(folder), "--max-calls", "300", "--local"]) == 0
     assert "Recalled 30 calls" in capsys.readouterr().out
+
+
+def test_cli_diff_and_replay_show_a_changed_record(learned_service, monkeypatch, capsys):
+    """The same answer with another record behind it: both commands say which."""
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    true = (TINY / "true.flint").read_text()
+    put_back = "{paid, unpaid} -> 200, o.status = cancelled, o.product.stock += o.items"
+    assert true.count(put_back) == 1
+    running.shop.world = parse(true.replace(put_back, "{paid, unpaid} -> 200, o.status = cancelled"))
+    summary = folder / "summary.md"
+    assert main(["diff", "--summary", str(summary)]) == 1
+    out = capsys.readouterr().out
+    assert re.search(r"Changed records:\n  cancel\n    product\.stock was \d+, now \d+\n"
+                     r"    shown by try \d+\. Rerun: flint replay \d+", out)
+    assert not WORDS.search(out)
+    assert re.search(r"`product\.stock` was \d+, now \d+", summary.read_text())
+    n = re.search(r"Changed records:.*?flint replay (\d+)", out, re.S)[1]
+    assert main(["replay", n]) == 1
+    out = capsys.readouterr().out
+    assert re.search(r"cancel.* -> 200, but product#1\.stock is \d+, recorded \d+", out)
+    assert main(["replay", "--all"]) == 1
+    assert re.search(r"differs at call \d+, cancel.* -> 200, but product#1\.stock is \d+, recorded \d+",
+                     capsys.readouterr().out)

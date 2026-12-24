@@ -1,0 +1,113 @@
+"""Replaying a try compares the records too, and follows records whose ids change."""
+
+import dataclasses
+
+import pytest
+
+from flint.adapters.memory import MemoryAdapter
+from flint.records.lang import parse
+from flint.records.mind import learn
+from flint.tool.diff import diff
+from flint.tool.replay import matches, replay, replay_all
+from flint.tool.rulesfile import read_evidence, write_evidence
+
+from toolworlds import SHOP, START
+
+CANCEL = "-> 200, o.status = cancelled, o.product.stock += o.items"
+assert SHOP.count(CANCEL) == 1
+KEEPS_STOCK = SHOP.replace(CANCEL, "-> 200, o.status = cancelled")  # the same answer, another record
+
+
+class FreshIds(MemoryAdapter):
+    """Gives every new record an id never used before, across resets too, as a
+    service does whose ids are made from the time."""
+
+    def __init__(self, world, start):
+        super().__init__(world, start)
+        self.next = 1000
+
+    def call(self, c):
+        out = super().call(c)
+        if out.created is None:
+            return out
+        typ, rid = out.created
+        self.next += 1
+        self.state[typ][self.next] = self.state[typ].pop(rid)
+        return dataclasses.replace(out, created=(typ, self.next))
+
+
+def recorded(adapter, world, tmp_path):
+    result = learn(adapter, world.schema, seed=0, max_calls=500)
+    write_evidence(result, tmp_path / "e.jsonl", world.schema)
+    return result, read_evidence(tmp_path / "e.jsonl")
+
+
+@pytest.fixture
+def shop(tmp_path):
+    world = parse(SHOP)
+    return world, *recorded(MemoryAdapter(world, START), world, tmp_path)
+
+
+def test_same_system_matches_with_its_records(shop):
+    world, _, tries = shop
+    assert any(t.reads for t in tries)
+    assert all(replay_all(MemoryAdapter(world, START), tries).values())
+
+
+def test_a_changed_record_behind_the_same_answer_is_a_mismatch(shop):
+    _, _, tries = shop
+    results = replay_all(MemoryAdapter(parse(KEEPS_STOCK), START), tries)
+    assert not all(results.values())
+
+
+def test_the_step_that_changed_the_record_is_the_one_named(shop):
+    """Not the calls after it, which only find the record already different."""
+    _, _, tries = shop
+    system = MemoryAdapter(parse(KEEPS_STOCK), START)
+    for t in tries:
+        named = [s.call.name for s in replay(system, t) if s.records]
+        assert named in ([], ["cancel"])
+
+
+def test_diff_shows_the_changed_record(shop):
+    world, result, tries = shop
+    r = diff(MemoryAdapter(parse(KEEPS_STOCK), START), result.world, tries, world.schema)
+    assert not r.same
+    assert {name for name, _, _, _ in r.changed} == {"cancel"}
+    (name, change, try_n), = r.records
+    assert name == "cancel" and change.type == "product" and change.field == "stock"
+    assert change.was != change.now and try_n in r.mismatched
+
+
+def test_ids_that_change_from_run_to_run_are_followed(tmp_path):
+    world = parse(SHOP)
+    system = FreshIds(world, START)
+    _, tries = recorded(system, world, tmp_path)
+    made = [t for t in tries if len(t.calls) > 1 and t.outcomes[0].created]
+    assert made  # tries that use a record they made
+    assert all(replay_all(system, tries).values())
+
+
+def test_a_change_shows_when_ids_change(tmp_path):
+    world = parse(SHOP)
+    result, tries = recorded(FreshIds(world, START), world, tmp_path)
+    r = diff(FreshIds(parse(KEEPS_STOCK), START), result.world, tries, world.schema)
+    assert {name for name, _, _ in r.records} == {"cancel"}
+
+
+def test_evidence_without_reads_is_compared_by_answer_only(shop, tmp_path):
+    world, result, _ = shop
+    write_evidence(result, tmp_path / "old.jsonl")
+    old = read_evidence(tmp_path / "old.jsonl")
+    assert all(t.reads is None for t in old)
+    assert all(replay_all(MemoryAdapter(parse(KEEPS_STOCK), START), old).values())
+
+
+def test_a_record_that_should_be_gone_is_a_mismatch(shop):
+    _, _, tries = shop
+    t = next(t for t in tries if any(r.after.get("product") for r in t.reads))
+    k = next(i for i, r in enumerate(t.reads) if r.after.get("product"))
+    gone = dataclasses.replace(t.reads[k], after={**t.reads[k].after, "product": {}})
+    told = dataclasses.replace(t, reads=t.reads[:k] + (gone,) + t.reads[k + 1:])
+    steps = replay(MemoryAdapter(parse(SHOP), START), told)
+    assert steps[k].records and not matches(told, steps)

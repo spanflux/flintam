@@ -24,7 +24,7 @@ from flint.records.mind import _word, learn
 from flint.records.rules import Expect
 from flint.records.schema import Call, Schema
 from flint.tool.diff import compare_domain, diff
-from flint.tool.replay import matches, replay, same_outcome
+from flint.tool.replay import RecordChange, Step, matches, replay, same_outcome
 from flint.records.memory import Memory, fingerprint, read_memory
 from flint.tool.rulesfile import (
     EVIDENCE_NAME,
@@ -287,6 +287,24 @@ def learn_service(args) -> int:
     return code
 
 
+def _value(v) -> str:
+    return "nothing" if v is None else str(v).lower() if isinstance(v, bool) else str(v)
+
+
+def _was_now(ch: RecordChange) -> str:
+    where = ch.type if ch.field is None else f"{ch.type}.{ch.field}"
+    return f"{where} was {_value(ch.was)}, now {_value(ch.now)}"
+
+
+def _recorded(s: Step) -> str:
+    """How a step that differs was recorded."""
+    if not same_outcome(s.want, s.got):
+        return f", recorded {s.want.code if s.want else 'nothing'}"
+    return ", but " + "; ".join(
+        f"{ch.type}#{ch.id}{'.' + ch.field if ch.field else ''} is {_value(ch.now)}, recorded {_value(ch.was)}"
+        for ch in s.records)
+
+
 def cmd_replay(args) -> int:
     config, _, _, adapter = _service(args.config, args.allow_host)
     tries = read_evidence(_need(config.folder / EVIDENCE_NAME, "run flint learn first"))
@@ -303,28 +321,22 @@ def cmd_replay(args) -> int:
         bad += not ok
         if len(chosen) == 1:
             print(f"try {t.n}:")
-            for i, (c, want, got) in enumerate(steps, 1):
-                if want is None:
-                    note = "no recorded outcome"
-                elif not same_outcome(want, got):
-                    note = f"recorded {want.code}"
-                else:
-                    note = "as recorded"
-                print(f"  {i}. {call_text(c)} -> {got.code}, {note}")
+            for i, s in enumerate(steps, 1):
+                note = (", no recorded outcome" if s.want is None else
+                        ", as recorded" if s.same else _recorded(s))
+                print(f"  {i}. {call_text(s.call)} -> {s.got.code}{note}")
             if len(t.outcomes) > len(t.calls):
                 print(f"  {len(t.outcomes) - len(t.calls)} recorded outcomes have no call")
         elif ok:
             print(f"try {t.n}: matches")
         else:
-            first = next((i for i, (_, want, got) in enumerate(steps)
-                          if not same_outcome(want, got)), None)
+            first = next((i for i, s in enumerate(steps) if not s.same), None)
             if first is None:
                 print(f"try {t.n}: has {len(t.outcomes) - len(t.calls)} recorded outcomes with no call")
                 continue
-            c, want, got = steps[first]
-            recorded = want.code if want else "nothing"
-            print(f"try {t.n}: differs at call {first + 1}, {call_text(c)} -> {got.code}, "
-                  f"recorded {recorded}")
+            s = steps[first]
+            print(f"try {t.n}: differs at call {first + 1}, {call_text(s.call)} -> {s.got.code}"
+                  f"{_recorded(s)}")
     if bad:
         print(f"{bad} of {len(chosen)} tries differ from what was recorded.")
         return 1
@@ -498,12 +510,17 @@ def diff_markdown(r, total: int) -> str:
                    f"No rules were compared.")
         return "\n".join(out) + "\n\n"
     if not r.changed:
-        out.append("The relearned rules do the same as the committed ones; only the recorded "
-                   "outcomes differ.")
+        out.append("The relearned rules do the same as the committed ones; only what was "
+                   "recorded differs.")
     for name, a, b, n in r.changed:
         out += [f"### {name}", "", "```", f"was  {a}", f"now  {b}", "```"]
         if n:
             out.append(f"Shown by try {n}. Rerun it with `flint replay {n}`.")
+        out.append("")
+    if r.records:
+        out += ["### Changed records", ""]
+        out += [f"- `{name}`: `{_was_now(ch).replace(' was', '` was', 1)} (`flint replay {n}`)"
+                for name, ch, n in r.records]
         out.append("")
     out.append("If the change is intended, run `flint diff --accept` and commit the rewritten "
                f"`{RULES_NAME}` and `{EVIDENCE_NAME}` with it.")
@@ -541,8 +558,14 @@ def cmd_diff(args) -> int:
             if n:
                 print(f"    shown by try {n}. Rerun: flint replay {n}")
     else:
-        print("The relearned rules do the same as the committed ones; only the recorded "
-              "outcomes differ.")
+        print("The relearned rules do the same as the committed ones; only what was "
+              "recorded differs.")
+    if r.records:
+        print("Changed records:")
+        for name, ch, n in r.records:
+            print(f"  {name}")
+            print(f"    {_was_now(ch)}")
+            print(f"    shown by try {n}. Rerun: flint replay {n}")
     if args.accept:
         print("\nRelearning every call to rewrite the rules file...")
         return _learn_and_write(config, schema, expects, adapter, seed, args.max_calls, False,

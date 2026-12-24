@@ -12,12 +12,12 @@ calls and outcomes, never response bodies or headers.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
 
 from flint.records.lang import format_tests, format_world, parse
-from flint.records.memory import fingerprint, read_json
+from flint.records.memory import Read, fingerprint, read_json
 from flint.records.mind import LearnResult, Surprise
 from flint.records.rules import Expect, World
 from flint.records.schema import Call, Outcome, Schema, State
@@ -34,6 +34,8 @@ class Try:
     calls: list[Call]
     outcomes: list[Outcome]
     test: bool = False
+    reads: tuple[Read, ...] | None = None  # what was read back after each call, when kept
+    start: State = field(default_factory=dict)  # the state the try began in, when kept
 
 
 def flint_version() -> str:
@@ -170,6 +172,7 @@ def write_evidence(result: LearnResult, path: Path, schema: Schema | None = None
 
 def read_evidence(path: Path) -> list[Try]:
     tries = []
+    start = read_start(path)
     for line in Path(path).read_text().splitlines():
         if not line.strip():
             continue
@@ -179,7 +182,8 @@ def read_evidence(path: Path) -> list[Try]:
         calls = [Call(c["name"], tuple(c["args"].items()), c["caller"]) for c in d["calls"]]
         outcomes = [Outcome(o["code"], None, tuple(o["created"]) if o["created"] else None)
                     for o in d["outcomes"]]
-        tries.append(Try(d["try"], calls, outcomes, d["test"]))
+        reads = tuple(Read.of(r) for r in d["reads"]) if "reads" in d else None
+        tries.append(Try(d["try"], calls, outcomes, d["test"], reads, start))
     return tries
 
 

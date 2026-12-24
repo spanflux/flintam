@@ -1,20 +1,22 @@
 """`flint diff`: do the committed rules still describe the system?
 
-Every recorded try is replayed. If every outcome matches, the rules stand.
+Every recorded try is replayed. If every answer and every record read back
+matches, the rules stand.
 Otherwise Flint relearns the calls of the tries that no longer match (the
 other calls keep their committed rules) and compares old and new rules by
 what they do: each call, with every choice of arguments, on small variations
 of a state that has a record of every type. Rules worded differently but
 doing the same thing are not a change. When the service stops answering
 during relearning, no rules are compared. Only a call that itself answered
-differently in some try can be a changed rule; the try shown is one where it
-did.
+differently, or left other records, in some try can be a changed rule; the try
+shown is one where it did. Records left different are also listed as seen,
+whatever the relearning makes of them.
 """
 
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from flint.adapters.base import Adapter
 from flint.records.engine import step
@@ -24,7 +26,7 @@ from flint.records.lang import format_case
 from flint.records.mind import LearnResult, learn
 from flint.records.rules import World
 from flint.records.schema import Schema, State, Value
-from flint.tool.replay import matches, replay, same_outcome
+from flint.tool.replay import RecordChange, matches, replay
 
 MAX_STATES = 2_000  # states compared on
 MAX_CALLS_PER_STATE = 200  # argument choices per call and state
@@ -32,11 +34,13 @@ MAX_CALLS_PER_STATE = 200  # argument choices per call and state
 
 @dataclass
 class DiffResult:
-    same: bool  # every recorded outcome matched
+    same: bool  # every recorded try matched
     changed: list[tuple[str, str, str, int]]  # (call, old case, new case, try that shows it)
     new_world: World
     mismatched: list[int] | None = None  # the tries that no longer match
     learned: LearnResult | None = None  # the relearning, when there was one
+    # (call, what it leaves different, first try that shows it), each field once a call
+    records: list[tuple[str, RecordChange, int]] = field(default_factory=list)
 
 
 def _default(kind: str, words: tuple[str, ...]) -> Value:
@@ -106,20 +110,23 @@ def diff(adapter: Adapter, committed: World, tries, schema: Schema, seed: int = 
         raise ValueError("the committed rules and the service's schema differ")
     mismatched = []
     differs: dict[str, int] = {}  # call -> the first try whose differing step is that call
+    records: dict[tuple, tuple[str, RecordChange, int]] = {}
     for t in tries:
         steps = replay(adapter, t)
         if not matches(t, steps):
             mismatched.append(t)
-            for c, want, got in steps:
-                if not same_outcome(want, got):
-                    differs.setdefault(c.name, t.n)
+            for s in steps:
+                if not s.same:
+                    differs.setdefault(s.call.name, t.n)
+                for ch in s.records:
+                    records.setdefault((s.call.name, ch.type, ch.field), (s.call.name, ch, t.n))
     if not mismatched:
         return DiffResult(True, [], committed, [])
     names = frozenset(c.name for t in mismatched for c in t.calls)
     result = learn(adapter, schema, expects=committed.expects, seed=seed, max_calls=max_calls,
                    only=names, keep=committed)
     if result.stopped:  # a half-learned world says nothing about what changed
-        return DiffResult(False, [], committed, [t.n for t in mismatched], result)
+        return DiffResult(False, [], committed, [t.n for t in mismatched], result, list(records.values()))
     states = compare_states(schema, result.start)
     dom = compare_domain(schema, [committed, result.world], result.start)
     # a call counts as changed only if one of its own calls answered differently
@@ -130,4 +137,4 @@ def diff(adapter: Adapter, committed: World, tries, schema: Schema, seed: int = 
     keep = {name for name, _, _, _ in changed}
     new_world = World(schema, tuple(result.world.rules(r.sig.name) if r.sig.name in keep else r
                                     for r in committed.calls), committed.expects)
-    return DiffResult(False, changed, new_world, [t.n for t in mismatched], result)
+    return DiffResult(False, changed, new_world, [t.n for t in mismatched], result, list(records.values()))
