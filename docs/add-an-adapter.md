@@ -1,6 +1,6 @@
 # Add an adapter
 
-An adapter is how FlintAM reaches a system it can try. FlintAM learns every world of records through the same small interface: it can reset the system, make a call, read a record back, and list the records of a type. Services and APIs come with the HTTP adapter (see [FlintAM finds out](finds-out.md)). Spreadsheets and simulations (March 2027) are next, through the same interface. If you have another kind of system FlintAM could try, an adapter is the way in.
+An adapter is how FlintAM reaches a system it can try. FlintAM learns every world of records through the same small interface: it can reset the system, make a call, read a record back, and list the records of a type. Services and APIs come with the HTTP adapter (see [FlintAM finds out](finds-out.md)). Spreadsheets (March 2027) and simulations (June 2027) are next, through the same interface. If you have another kind of system FlintAM could try, an adapter is the way in.
 
 ## The interface
 
