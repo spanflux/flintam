@@ -253,8 +253,7 @@ call give(order o, user h) as user u
     assert (t.answer, dict(t.way[0].args), t.imagined) == ("way", {"o": 1, "h": 3}, 1)
 
 
-def test_calls_that_name_no_record_are_left_out_when_only_some_records_count():
-    world = parse("""
+DESK = parse("""
 world desk
 record user
   role {member}
@@ -265,11 +264,21 @@ call finish_all() as user u
 call finish(order o) as user u
   else -> 200, o.done = true
 """)
-    start = {"user": {1: {"role": "member"}}, "order": {1: {"done": False}}}
-    names = []
-    think(world, start, parse_goal(["order 1: done is none"], world.schema), steps=1,
-          only=parse_records("order 1", world.schema), note=lambda *a: names.append(a[1].name))
-    assert names == ["finish"]
+OPEN = {"user": {1: {"role": "member"}}, "order": {1: {"done": False}}}
+
+
+def test_calls_that_name_no_record_are_left_out_when_only_some_records_count():
+    heard = []
+    think(DESK, OPEN, parse_goal(["order 1: done is none"], DESK.schema), steps=1,
+          only=parse_records("order 1", DESK.schema), note=lambda *a: heard.append(a[1].name))
+    assert heard == ["finish"]
+
+
+def test_so_is_a_way_it_took_before_with_such_a_call():
+    took = did((call("finish_all"), 200, {"order": {1: {"done": True}}}), start=OPEN)
+    g = parse_goal(["order 1: done = true"], DESK.schema)
+    assert names(think(DESK, OPEN, g, took)) == ["finish_all"]
+    assert names(think(DESK, OPEN, g, took, only=parse_records("order 1", DESK.schema))) == ["finish"]
 
 
 def test_a_record_made_on_the_way_may_be_used():
@@ -514,6 +523,78 @@ def test_the_last_time_counts():
     then = did((call("pay", 1, o=1), 409, {}))
     now = did((call("pay", 1, o=1), 200, read(1, status="shipped")), n=2)
     assert names(think(SHOP, START, goal("order 1: status = shipped"), then + now)) == ["pay"]
+
+
+def test_what_came_after_a_call_that_does_something_else_now_doesnt_count():
+    sent = did((call("pay", 2, o=1), 200, read(1, status="paid")), (call("ship", 2, o=1), 200, read(1, status="shipped")))
+    at_once = did((call("pay", 2, o=1), 200, read(1, status="shipped")), n=2)  # paying sends it now
+    way = (call("pay", 2, o=1), call("ship", 2, o=1))
+    assert [code for _, code, _, _ in Beliefs(SHOP, START, sent).follow(way)] == [200, 200]
+    assert [code for _, code, _, _ in Beliefs(SHOP, START, sent + at_once).follow(way)] == [200, 409]
+
+
+# a way it took to send order 1: user 2 paid it too, and it would think of user 1 first
+SENT = did((call("pay", 2, o=1), 200, read(1, status="paid")), (call("ship", 2, o=1), 200, read(1, status="shipped")))
+TOOK = (call("pay", 2, o=1), call("ship", 2, o=1))
+
+
+def test_a_way_it_took_before_comes_before_another_as_long():
+    g = goal("order 1: status = shipped")
+    assert think(SHOP, START, g).way == (call("pay", 1, o=1), call("ship", 2, o=1))
+    t = think(SHOP, START, g, SENT)
+    assert (t.answer, t.way, t.known) == ("way", TOOK, True)
+
+
+def test_a_shorter_way_by_its_rules_comes_before_the_one_it_took():
+    detour = did((call("restock", 1, p=7, n=1), 200, {"product": {7: {"stock": 4}}}),
+                 (call("pay", 2, o=1), 200, read(1, status="paid")))
+    t = think(SHOP, START, goal("order 1: status = paid"), detour)
+    assert (t.way, t.known) == ((call("pay", 1, o=1),), False)
+
+
+def test_of_the_ways_it_took_the_shortest_comes_first():
+    detour = did((call("restock", 2, p=7, n=5), 200, {"product": {7: {"stock": 8}}}),
+                 (call("pay", 2, o=1), 200, read(1, status="paid")), (call("ship", 2, o=1), 200, read(1, status="shipped")))
+    again = did(*((t.call, t.code, t.after) for t in SENT), n=2)
+    g = goal("order 1: status = shipped")
+    assert [len(way) for way in Beliefs(SHOP, START, detour + again).ways_to(g)] == [3, 2]
+    assert think(SHOP, START, g, detour + again).way == TOOK
+
+
+def test_it_remembers_a_way_when_its_thoughts_run_out():
+    g = goal("order 1: status = shipped")
+    assert think(SHOP, START, g, most=1).answer == "unsure"
+    assert think(SHOP, START, g, SENT, most=1).way == TOOK
+
+
+def test_it_looks_no_further_than_a_shorter_way_could_be():
+    heard = []
+    t = think(SHOP, START, goal("order 1: status = shipped"), SENT, note=lambda *a: heard.append(a))
+    assert {a[0] for a in heard} == {0}  # only first steps
+    assert (t.steps, t.imagined) == (1, len(heard))
+
+
+@pytest.mark.parametrize("why_not", [
+    {"failed": {TOOK}}, {"failed": {TOOK[:1]}}, {"steps": 1},
+])
+def test_a_way_it_took_before_isnt_taken_when_it_may_not(why_not):
+    assert think(SHOP, START, goal("order 1: status = shipped"), SENT, **why_not).way != TOOK
+
+
+def test_a_way_it_took_before_may_name_only_the_records_it_may():
+    g = goal("order 1: status = paid")
+    refused = did((call("pay", 1, o=1), 409, {})) + did((call("pay", 2, o=1), 409, {}), n=2)
+    detour = did((call("restock", 2, p=7, n=5), 200, {"product": {7: {"stock": 8}}}),
+                 (call("pay", 2, o=1), 200, read(1, status="paid")), n=3)
+    assert think(SHOP, START, g, refused + detour).known
+    assert think(SHOP, START, g, refused + detour, only=[("product", 7)]).known
+    assert think(SHOP, START, g, refused + detour, only=[("order", 1)]).answer == "none"
+
+
+def test_a_way_whose_first_call_does_something_else_now_got_nowhere():
+    refused = did((call("pay", 2, o=1), 409, {}), n=2)
+    t = think(SHOP, START, goal("order 1: status = shipped"), SENT + refused)
+    assert (t.way, t.known) == ((call("pay", 1, o=1), call("ship", 2, o=1)), False)
 
 
 def test_what_isnt_clear_doesnt_count():

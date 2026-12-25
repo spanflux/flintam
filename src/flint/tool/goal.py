@@ -4,7 +4,9 @@ It needs a folder where `flint learn` has run. It thinks with the evidence
 there: with the rules learned from it, and with what the same calls did before.
 With `--think` that is all, and nothing is sent anywhere. Otherwise the way is
 made for real, as `flint learn` makes its tries: within `--max-calls`, on hosts
-it may experiment on, each try from a reset. What it tried joins the evidence,
+it may experiment on, each try from a reset. When it knows no way, it tries
+what it never tried on the goal's records and those next to them, at most
+`--experiments` times, and thinks again. What it tried joins the evidence,
 and when that changed what it believes, `behaviour.flint` is written again.
 Nothing goes to the hosted memory.
 """
@@ -23,6 +25,7 @@ from flint.records.goal import (
     Goal,
     Pursuit,
     Thoughts,
+    Untried,
     believes,
     not_seen_to_work,
     parse_goal,
@@ -53,6 +56,8 @@ def cmd_goal(args) -> int:
     for name in ("steps", "thoughts"):
         if getattr(args, name) < 1:
             raise ValueError(f"--{name} needs at least 1")
+    if args.experiments < 0:
+        raise ValueError("--experiments can't be below 0")
     if args.think:
         folder, expects = _folder(args.config), ()
         schema = read_rules(_need(folder / RULES_NAME, LEARN_FIRST)).schema
@@ -65,7 +70,7 @@ def cmd_goal(args) -> int:
     memory = _remembered(folder, schema)
     with _Out(args.out) as out:
         out.line(goal=list(goal.texts), only=None if only is None else [f"{typ} {rid}" for typ, rid in sorted(only)],
-                 steps=args.steps, thoughts=args.thoughts, flint=flint_version())
+                 steps=args.steps, thoughts=args.thoughts, experiments=args.experiments, flint=flint_version())
         print(f"Goal: {'; '.join(goal.texts)}")
         if args.think:
             return _only_think(goal, only, memory, schema, args, out)
@@ -85,48 +90,81 @@ def _only_think(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Ou
     goal.check(memory.start, only)
     beliefs = believes(schema, memory)
     out.line(start=memory.start)
-    t = think(beliefs, goal, only, args.steps, args.thoughts, note=out.thought)
+    looked_from: list = []
+    t = think(beliefs, goal, only, args.steps, args.thoughts, note=out.thought, looked_from=looked_from)
     out.came_to(t)
     if t.answer == "way":
-        print(f"It imagined {_count(t.imagined, 'call')}. It would do this:")
+        print("It remembers a way that got there:" if t.known else
+              f"It imagined {_count(t.imagined, 'call')}. It would do this:")
         print("\n".join(_plan(beliefs, t.way)))
         print("Nothing was done: that was a thought. Without --think it does it.")
         return 0
-    return _end(t.answer, t.why, t, args, not_seen_to_work(schema, beliefs.seen, goal, only))
+    code = _end(t.answer, t.why, t, args, not_seen_to_work(schema, beliefs.seen, goal, only))
+    if t.answer == "none" and args.experiments and (first := Untried(beliefs, goal, looked_from, only).next()):
+        print(f"Without --think it would try what it never tried, first {_after(first)}.")
+    return code
 
 
 def _go(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Out, config, expects, adapter) -> int:
-    now: dict = {}  # what it last thought with
+    now: dict = {"experiments": 0, "quiet": False, "there": False}  # and what it last thought, with which beliefs
+
+    def say(line: str) -> None:
+        if not now["quiet"]:
+            print(line, flush=True)
 
     def tell(kind: str, what) -> None:
         if kind == "start":
             out.line(start=what)
         elif kind == "thoughts":
-            thoughts, now["beliefs"] = what
+            now["thoughts"], now["beliefs"] = thoughts, _ = what
+            now["quiet"] = False
             out.came_to(thoughts)
             if thoughts.answer == "way":
-                print(f"It imagined {_count(thoughts.imagined, 'call')} and found a way:", flush=True)
-                print("\n".join(_plan(now["beliefs"], thoughts.way)), flush=True)
+                say("That gets there, so it does just that:" if now["there"] else
+                    "It remembers a way that got there:" if thoughts.known else
+                    f"It imagined {_count(thoughts.imagined, 'call')} and found a way:")
+                say("\n".join(_plan(now["beliefs"], thoughts.way)))
+        elif kind == "untried":
+            t = now["thoughts"]
+            say("It still knows no way, and goes on:" if now["experiments"] else
+                f"It imagined {_count(t.imagined, 'call')} and knows no way within {_count(t.steps, 'step')}.\n"
+                f"There {'is' if len(what) == 1 else 'are'} {_count(len(what), 'thing')} it never tried that might "
+                f"open one. It tries {'that' if len(what) == 1 else 'them, the best first'}:")
+            now["quiet"] = True  # each experiment is told in one line
         else:
-            _, seen, reached = what
-            surprised = out.tried(now["beliefs"], seen)
-            if not reached:
+            way, seen, reached = what
+            surprised = out.tried(now["beliefs"], seen, experiment=kind == "experiment")
+            now["there"] = reached
+            if kind == "experiment":
+                now["experiments"] += 1
+                last = seen[-1]
+                print(f"  {now['experiments']}. {_after(tuple(t.call for t in seen))} -> {last.code}: "
+                      f"{_changes_text(last.before, left_by(last))}", flush=True)
+                new = [t for k, t in enumerate(seen, 1) if now["beliefs"].opens(way[:k], t)]
+                if last in new and not reached:
+                    print("That is new to it, so it thinks again.", flush=True)
+                elif new and not reached:
+                    t = new[0]
+                    print(f"{call_text(t.call)} " + (
+                        "did nothing this time. That is new to it, so it thinks again." if t.before == left_by(t) else
+                        f"did something new to it: {_changes_text(t.before, left_by(t))}. It thinks again."), flush=True)
+            elif not reached:
                 print("That didn't get there. It learned from it and thinks again." if surprised else
                       "It went as expected, yet the app itself says the goal isn't reached. It looks for another way.",
                       flush=True)
 
     try:
         p = pursue(adapter, schema, goal, memory, expects, only, args.steps, args.thoughts, max_calls=args.max_calls,
-                   say=lambda s: print(s, flush=True), note=out.thought, tell=tell)
+                   say=say, note=out.thought, tell=tell, experiments=args.experiments)
     except AdapterError as e:
         raise AdapterError(f"the start of the app at {config.base} couldn't be read ({e}). Is it running?") from None
-    out.line(answer=p.answer, **({"why": p.why} if p.why else {}), tries=p.tries, way=[_call_json(c) for c in p.way],
-             learned=list(p.learned))
+    out.line(answer=p.answer, **({"why": p.why} if p.why else {}), tries=p.tries,
+             experiments=p.experiments, way=[_call_json(c) for c in p.way], learned=list(p.learned))
     if p.answer == "done":
         print(f"Done after {_count(p.tries, 'try')}. The app itself says so: {'; '.join(goal.texts)}.")
         code = 0
     else:
-        code = _end(p.answer, p.why, p.thoughts, args, not_seen_to_work(schema, p.result.transitions, goal, only))
+        code = _end(p.answer, p.why, p.thoughts, args, not_seen_to_work(schema, p.result.transitions, goal, only), p)
     old = believes(schema, memory).world if p.learned else None
     for name in p.learned:
         print(f"What it learned about {name}:")
@@ -146,7 +184,7 @@ def _go(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Out, confi
     return code
 
 
-def _end(answer: str, why: str, t: Thoughts, args, unseen: list[str]) -> int:
+def _end(answer: str, why: str, t: Thoughts, args, unseen: list[str], p: Pursuit | None = None) -> int:
     """Say that it is so already, that there is no way, or why it isn't sure."""
     if answer == "already":
         print("It is like that already, so there is nothing to do.")
@@ -156,9 +194,13 @@ def _end(answer: str, why: str, t: Thoughts, args, unseen: list[str]) -> int:
               f"{_count(t.imagined, 'call')}.")
         if t.steps < args.steps:
             print(f"It ran out of thoughts before {_count(t.steps + 1, 'step')}; raise them with --thoughts.")
+        if p and p.experiments:
+            print(f"It tried {_count(p.experiments, 'thing')} it had never tried, and none opened a way.")
+            if p.untried:
+                print(f"It could try {p.untried:,} more; allow that with --experiments.")
         if unseen:
-            print(f"Never seen to work on such records: {', '.join(unseen)}. A way that needs "
-                  f"{'it' if len(unseen) == 1 else 'one of them'} is out of its sight.")
+            print(f"Never seen to work on such records: {', '.join(unseen)}. There may be a way with "
+                  f"{'it' if len(unseen) == 1 else 'one of them'} that FlintAM doesn't know.")
         return 1
     hint = " Raise them with --thoughts, or name the records it may use with --only." if t.answer == "unsure" else \
         " Raise them with --max-calls." if "used up" in why else ""
@@ -213,7 +255,7 @@ def changes(before: State, after: State) -> dict[str, dict | None]:
     """What is different: `order 3` -> field -> [old, new], and None for a record that is gone. A
     new record has all its fields, from none."""
     out: dict[str, dict | None] = {}
-    for typ in [*before, *(t for t in after if t not in before)]:
+    for typ in sorted({*before, *after}):  # the same whatever order they were read in
         old, new = before.get(typ, {}), after.get(typ, {})
         for rid in sorted({*old, *new}):
             if rid not in new:
@@ -245,6 +287,12 @@ def _plan(beliefs: Beliefs, way: tuple[Call, ...]) -> list[str]:
             for n, (call, code, before, after) in enumerate(beliefs.follow(way), 1)]
 
 
+def _after(way: tuple[Call, ...]) -> str:
+    """The last call of a way, and the ones before it."""
+    before = " and ".join(call_text(c) for c in way[:-1])
+    return call_text(way[-1]) + (f", after {before}" if before else "")
+
+
 def _count(n: int, word: str) -> str:
     return f"{n:,} {word if n == 1 else 'tries' if word == 'try' else word + 's'}"
 
@@ -274,11 +322,11 @@ class _Out:
                   changes=changes(before, after))
 
     def came_to(self, t: Thoughts) -> None:
-        self.line(thinking=self.thinking, answer=t.answer, way=[_call_json(c) for c in t.way], steps=t.steps,
-                  imagined=t.imagined)
+        self.line(thinking=self.thinking, answer=t.answer, way=[_call_json(c) for c in t.way],
+                  **({"known": True} if t.known else {}), steps=t.steps, imagined=t.imagined)
         self.thinking += 1
 
-    def tried(self, beliefs: Beliefs, seen: list[Transition]) -> bool:
+    def tried(self, beliefs: Beliefs, seen: list[Transition], experiment: bool = False) -> bool:
         """Write down what each call was expected to do and did. Whether any did something else."""
         self.tries += 1
         made, surprised = (), False
@@ -286,7 +334,7 @@ class _Out:
             made += (t.call,)
             code, after = beliefs.after(made, t.before)
             surprised |= not beliefs.foresaw(made, t)
-            self.line(**{"try": self.tries}, call=_call_json(t.call),
+            self.line(**{"try": self.tries}, **({"experiment": True} if experiment else {}), call=_call_json(t.call),
                       expected={"code": code, "changes": changes(t.before, after)}, code=t.code,
                       changes=changes(t.before, left_by(t)))
         return surprised

@@ -174,7 +174,7 @@ class Jealous(MemoryAdapter):
 
 def test_it_is_done_only_when_the_app_itself_says_so(remember):
     memory = remember(Jealous(SHOP, START), LIVED)
-    p = go(Jealous(SHOP, START), memory, "order 1: status = paid", "order 2: status = paid")
+    p = go(Jealous(SHOP, START), memory, "order 1: status = paid", "order 2: status = paid", experiments=0)
     # pay order 1, and the same after unwrapping order 2: each went as it expected, and neither got there
     assert [names(t.calls) for t in p.result.tries[len(LIVED):]] == [["pay"], ["unwrap", "pay"]]
     assert p.answer == "none"
@@ -218,7 +218,7 @@ PAID = {**START, "order": {1: {"status": "paid", "gift": False}, 2: {"status": "
 
 def test_a_call_that_fails_for_no_reason_it_can_see_is_tried_once(remember):
     memory = remember(MemoryAdapter(SHOP, PAID), [[call("ship", 2, o=1)], [call("ship", 1, o=1)], [call("pay", o=1)]])
-    p = go(Stuck(SHOP, PAID), memory, "order 2: status = shipped")
+    p = go(Stuck(SHOP, PAID), memory, "order 2: status = shipped", experiments=0)
     assert (p.answer, p.tries) == ("none", 1)
 
 
@@ -226,7 +226,7 @@ def test_it_goes_by_what_it_did_before_where_no_rule_can_say_it(remember):
     # two orders that look the same, and only the first can be shipped
     memory = remember(Stuck(SHOP, PAID), [[call("ship", 2, o=1)], [call("ship", 2, o=2)], [call("ship", 1, o=1)]])
     first, second = (go(Stuck(SHOP, PAID), memory, f"order {o}: status = shipped",
-                        only=parse_records(f"order {o}", SHOP.schema)) for o in (1, 2))
+                        only=parse_records(f"order {o}", SHOP.schema), experiments=0) for o in (1, 2))
     assert (first.answer, first.tries) == ("done", 1)
     assert (second.answer, second.tries) == ("none", 0)
 
@@ -250,6 +250,42 @@ def test_a_wrong_guess_doesnt_stop_it_when_it_went_as_it_did_before(remember):
     assert step(rules, start, call("ship", 2, o=1))[0].code == 409  # its rules say no, and it knows better
     p = go(Picky(SHOP, start), memory, "order 1: status = refunded")
     assert (p.answer, p.tries, names(p.way)) == ("done", 1, ["ship", "refund"])
+
+
+class Printing(MemoryAdapter):
+    """The first desk has its own answer and its own page number, and nothing about it says why."""
+
+    def call(self, c):
+        out, desk = super().call(c), dict(c.args)["d"]
+        if c.name == "print" and out.code == 201:
+            self.state["desk"][desk]["page"] = 71 if desk == 1 else 72
+        return Outcome(202) if c.name == "warm" and desk == 1 else out
+
+
+def test_the_rest_of_a_way_goes_by_what_it_did_after_the_same_calls(remember):
+    office = parse("""
+world office
+record user
+  role {member}
+record desk
+  on bool
+  page int
+record sheet
+  desk -> desk
+call warm(desk d) as user u
+  else -> 200, d.on = true
+call print(desk d) as user u
+  case d.on = false -> 409
+  else -> 201, new sheet(desk=d)
+""")
+    start = {"user": {1: {"role": "member"}}, "desk": {n: {"on": False, "page": 0} for n in (1, 2, 3)}, "sheet": {}}
+    memory = remember(Printing(office, start), [[call("warm", d=n), call("print", d=n)] for n in (1, 2, 3)])
+    rules, on = believes(office.schema, memory).world, {**start, "desk": {**start["desk"], 1: {"on": True, "page": 0}}}
+    assert step(rules, start, call("warm", d=1))[0].code == 200
+    assert step(rules, on, call("print", d=1))[1]["desk"][1]["page"] == 72
+    p = go(Printing(office, start), memory, "desk 1: page = 71")
+    # its rules are wrong about both steps, and it remembers that this got there
+    assert (p.answer, names(p.way), p.tries) == ("done", ["warm", "print"], 1)
 
 
 class Wrapping(MemoryAdapter):
@@ -344,7 +380,8 @@ call takeback(order o) as user u
     memory = remember(MemoryAdapter(shop, PAID), [
         [call("ship", 2, o=1), call("refund", 1, o=1)], [call("ship", 2, o=1), call("takeback", 1, o=1)],
         [call("ship", 1, o=1)], [call("refund", 1, o=1)], [call("takeback", 1, o=1)]])
-    p = go(Stuck(shop, PAID), memory, "order 2: status = refunded", only=parse_records("order 2", shop.schema))
+    p = go(Stuck(shop, PAID), memory, "order 2: status = refunded", only=parse_records("order 2", shop.schema),
+           experiments=0)
     # there are two ways to refund it once it is shipped, but it never gets that far
     assert (p.answer, p.tries) == ("none", 1)
     assert names(p.result.tries[-1].calls) == ["ship"]

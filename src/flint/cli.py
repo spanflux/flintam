@@ -580,10 +580,11 @@ def _tool_parsers(sub) -> None:
                    help="also append the result as Markdown, e.g. $GITHUB_STEP_SUMMARY")
     _service_options(p, config=True)
     p.set_defaults(run=tool.cmd_diff)
-    from flint.records.goal import STEPS, THOUGHTS
+    from flint.records.goal import EXPERIMENTS, STEPS, THOUGHTS
     from flint.tool.goal import cmd_goal
     p = sub.add_parser("goal", help="say what should be true in a service FlintAM has learned: it thinks "
-                                    "of a way, does it, and learns when it goes differently")
+                                    "of a way, does it, and learns when it goes differently; when it knows "
+                                    "no way, it tries what it never tried")
     p.add_argument("goal", nargs="+", help='what should be true, one text per record, e.g. '
                                            '"order 3: status = refunded and gift = false"')
     p.add_argument("--only", metavar="RECORDS",
@@ -592,6 +593,9 @@ def _tool_parsers(sub) -> None:
     p.add_argument("--steps", type=int, default=STEPS, help=f"calls it looks ahead (default {STEPS})")
     p.add_argument("--thoughts", type=int, default=THOUGHTS,
                    help=f"calls it may imagine each time it thinks (default {THOUGHTS})")
+    p.add_argument("--experiments", type=int, default=EXPERIMENTS,
+                   help=f"things it never tried that it may try when it knows no way (default {EXPERIMENTS}; "
+                        "0: only go by what it knows)")
     p.add_argument("--out", metavar="FILE", help="write every thought and everything it did there, as JSON lines")
     _service_options(p, config=True)
     p.set_defaults(run=cmd_goal)

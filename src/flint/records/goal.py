@@ -13,28 +13,38 @@ Then it does it. It resets the system, makes the calls and compares what comes
 back with what it expected. When something went differently and that keeps it
 from the goal, it learns from it and thinks again. A goal is done only when
 the system itself, read again, says so.
+
+When it knows no way, it experiments: it makes the calls on the goal's records
+and those next to them that it never saw fail when things looked the same, the
+most promising first, and thinks again as soon as one does something new to it.
+A way that got there once is remembered, and taken again the next time.
 """
 
 from __future__ import annotations
 
+import itertools
 import re
+from collections import Counter
 from collections.abc import Callable, Container, Iterable, Iterator
 from dataclasses import dataclass, replace
 
 from flint.adapters.base import Adapter, AdapterError, BudgetSpent
 from flint.records.engine import holds, step, value_of
-from flint.records.experiment import Domain, _moves, domain
+from flint.records.experiment import Domain, _bindings, _looks, _make, _moves, _names, domain
 from flint.records.lang import _PATH, RecordsParseError, _fmt_test, _fmt_value, _parse_test
 from flint.records.learn import learn_call, predicts
 from flint.records.memory import Memory, transitions
 from flint.records.mind import LearnResult, _Mind
-from flint.records.observe import Transition, left_by
+from flint.records.observe import Transition, left_by, left_to_engine
 from flint.records.rules import Expect, Test, World
 from flint.records.schema import Call, CallSig, FieldType, Param, Ref, Schema, State
 
 STEPS = 3  # how many calls ahead it looks
 THOUGHTS = 250_000  # calls it imagines at most
 TRIES = 6  # times it goes after a goal for real
+EXPERIMENTS = 20  # things it never tried that it tries when it knows no way
+LOOKED_FROM = 3_000  # situations it looks for such things from
+LOOKS = 100_000  # calls it looks at for that
 SHOWN = 8  # numbers of records an answer lists
 
 _WISH = re.compile(r"\s*([A-Za-z_]\w*)(?:\s*#\s*|\s+)(\d+)\s*:\s*(.+?)\s*", re.S)
@@ -109,6 +119,7 @@ class Thoughts:
     way: tuple[Call, ...] = ()
     steps: int = 0  # so many steps ahead it looked at everything
     imagined: int = 0  # the calls it imagined
+    known: bool = False  # it took this way before, and got there
 
     @property
     def why(self) -> str:
@@ -243,7 +254,8 @@ class Beliefs:
 
     def __init__(self, world: World, start: State, seen: Iterable[Transition] = (), unclear: Container[int] = ()):
         self.world, self.start, self.seen = world, start, tuple(seen)
-        self._did: dict[tuple[Call, ...], tuple[int, State]] = {}
+        # a way from the start -> the situation before its last call, and what that call did
+        self._did: dict[tuple[Call, ...], tuple[State, tuple[int, State]]] = {}
         times: dict[Call, list[tuple[Transition, State]]] = {}
         way: tuple[Call, ...] = ()
         clear, same, at = True, False, None
@@ -258,7 +270,7 @@ class Beliefs:
             new = _new_records(t.before, after)
             same = same and _next_numbers(t.before, new)
             if same:
-                self._did[way] = (t.code, after)
+                self._did[way] = t.before, (t.code, after)
             if not new:
                 times.setdefault(t.call, []).append((t, after))
         # the calls that did more or something else than its rules say: every time, the last one first
@@ -290,11 +302,26 @@ class Beliefs:
         saw = self._saw(way, t.before)
         return saw == (t.code, left_by(t)) if saw else predicts(self.world, t)
 
+    def opens(self, way: tuple[Call, ...], t: Transition) -> bool:
+        """Whether the last call of `way` did something this didn't expect, or didn't do what it
+        expected. Another refusal than the one it expected opens no way."""
+        return not self.foresaw(way, t) and not t.before == left_by(t) == self.after(way, t.before)[1]
+
+    def ways_to(self, goal: Goal) -> Iterator[tuple[Call, ...]]:
+        """The ways it took before that got there. One of which a call does something else by now
+        got nowhere: the next call began in another situation."""
+        for way, (_, (_, after)) in self._did.items():
+            if goal.holds(after) and all(self._did[way[:k]][1][1] == self._did[way[:k + 1]][0] for k in range(1, len(way))):
+                yield way
+
     def _saw(self, way: tuple[Call, ...], state: State) -> tuple[int, State] | None:
         """The code and the situation after the last call of `way`, if it goes by what it saw."""
-        did, call = self._did.get(way), way[-1]
-        if did or call not in self._odd:
+        before, did = self._did.get(way, (None, None))
+        if did and before == state:
             return did
+        call = way[-1]
+        if call not in self._odd:
+            return None
         beside = _beside(call, state, self.world.schema)
         alike = [t for t in self._odd[call] if all(
             t.before.get(typ, {}).get(rid) == state.get(typ, {}).get(rid) for typ, rid in beside | _read(t))]
@@ -305,12 +332,16 @@ class Beliefs:
         return t.code, {typ: state[typ] if state.get(typ) == recs else recs for typ, recs in after.items()}
 
 
+def _named(call: Call, schema: Schema) -> list[Ref]:
+    """The records a call names."""
+    args = dict(call.args)
+    return [(p.type, args[p.name]) for p in schema.call(call.name).params if p.kind == "record"]
+
+
 def _beside(call: Call, state: State, schema: Schema) -> set[Ref]:
     """The records a rule of the call could look at: those it names, its caller's, and the ones
     they point at."""
-    args = dict(call.args)
-    own = [(p.type, args[p.name]) for p in schema.call(call.name).params if p.kind == "record"]
-    own += [("user", call.caller)] if call.caller is not None else []
+    own = _named(call, schema) + ([("user", call.caller)] if call.caller is not None else [])
     return {*own, *((f.target, rec[f.name]) for typ, rid in own if (rec := state.get(typ, {}).get(rid))
                     for f in schema.record(typ).fields if f.kind == "ref" and rec.get(f.name) is not None)}
 
@@ -370,28 +401,44 @@ class _Situations:
 
 def think(beliefs: Beliefs, goal: Goal, only: Iterable[Ref] | None = None,
           steps: int = STEPS, most: int = THOUGHTS, failed: Iterable[tuple[Call, ...]] = (),
-          note: Callable | None = None) -> Thoughts:
+          note: Callable | None = None, looked_from: list | None = None) -> Thoughts:
     """The shortest way from the start to the goal by what it believes, at most `steps` calls
-    long, found within `most` imagined calls.
+    long, found within `most` imagined calls. When it took one before that got there, it takes
+    that again, unless it finds a shorter one.
 
     With `only`, the calls name just those records, the goal's own and any made on the way.
     `failed` holds the ways that went differently for real: none is taken again, nor any that
     begins like one. `note` hears of every thought: the number of the situation it starts from,
-    the call, the code it expects, the number of the situation that leaves, and both situations."""
+    the call, the code it expects, the number of the situation that leaves, and both situations.
+    `looked_from` gets the first situations it looked on from, each with the way there."""
     start, world, schema = beliefs.start, beliefs.world, beliefs.world.schema
     if goal.holds(start):
         return Thoughts("already")
     dom = domain(schema, beliefs.seen, world, start=start)
     may = {sig.name for sig in schema.calls if only is None or any(p.kind == "record" for p in sig.params)}
-    kept = None if only is None else goal.records | set(only)
-    skip = {(typ, rid) for typ, recs in start.items() for rid in recs if kept is not None and (typ, rid) not in kept}
+    skip = _not_to_name(start, goal, only)
     failed = set(failed)
+
+    def may_take(way: tuple[Call, ...]) -> bool:
+        return len(way) <= steps and all(call.name in may and skip.isdisjoint(_named(call, schema)) for call in way) \
+            and not any(way[:k] in failed for k in range(1, len(way) + 1))
+
+    def ended(looked: int) -> Thoughts:
+        """What it came to when it looked at everything so many steps ahead, and at more it can't."""
+        if known:
+            return Thoughts("way", known, looked, imagined, known=True)
+        return Thoughts("none" if looked else "unsure", (), looked, imagined)
+
+    known = min(filter(may_take, beliefs.ways_to(goal)), key=len, default=())
+    steps = len(known) - 1 if known else steps  # only a shorter one is worth looking for
     situations = _Situations()
     came: dict[int, tuple[Call, ...]] = {situations.number(start): ()}  # a situation -> the first way to it
     layer, imagined = [(0, start)], 0
     for deep in range(1, steps + 1):
         after = []
         for n, state in layer:
+            if looked_from is not None and len(looked_from) < LOOKED_FROM:
+                looked_from.append((came[n], state))
             for call in _moves(world, _without(state, skip), _with_numbers(dom, goal, state)):
                 if call.name not in may:
                     continue
@@ -400,7 +447,7 @@ def think(beliefs: Beliefs, goal: Goal, only: Iterable[Ref] | None = None,
                 if new is state:
                     continue
                 if imagined == most:
-                    return Thoughts("none" if deep > 1 else "unsure", (), deep - 1, imagined)
+                    return ended(deep - 1)
                 imagined += 1
                 to = situations.number(new)
                 if note:
@@ -413,7 +460,13 @@ def think(beliefs: Beliefs, goal: Goal, only: Iterable[Ref] | None = None,
                 if deep < steps:
                     after.append((to, new))
         layer = after
-    return Thoughts("none", (), steps, imagined)
+    return ended(steps)
+
+
+def _not_to_name(start: State, goal: Goal, only: Iterable[Ref] | None) -> set[Ref]:
+    """The records that no call may name: with `only`, all but those, the goal's own and new ones."""
+    kept = None if only is None else goal.records | set(only)
+    return {(typ, rid) for typ, recs in start.items() for rid in recs if kept is not None and (typ, rid) not in kept}
 
 
 def _without(state: State, skip: set[Ref]) -> State:
@@ -436,6 +489,114 @@ def not_seen_to_work(schema: Schema, seen: Iterable[Transition], goal: Goal, onl
             and any(p.kind == "record" and p.type in types for p in sig.params)]
 
 
+class Untried:
+    """What it could still try for a goal that it knows no way to.
+
+    That is every call on a record of the goal, or on one next to it, that would do nothing there
+    by its rules, though it never saw such a call do nothing when things looked the same. Calls
+    that look the same are one question. A call that it could make right away, and never made, is
+    a question of its own: the one that looked the same may have been refused for a number.
+
+    `looked_from` holds the situations to look in, each with the way there, as `think` gives them."""
+
+    def __init__(self, beliefs: Beliefs, goal: Goal, looked_from: Iterable[tuple[tuple[Call, ...], State]],
+                 only: Iterable[Ref] | None = None):
+        self._schema = schema = beliefs.world.schema
+        self._does: set[str] = set()  # the calls it saw do something
+        self._vain: dict[str, set[frozenset]] = {sig.name: set() for sig in schema.calls}  # when they did nothing
+        self._codes: dict[tuple[str, frozenset], set[int]] = {}  # what each kind of caller got
+        self._made = {way[0] for way in beliefs._did if len(way) == 1}  # right from the start
+        self._turns: Counter[str] = Counter()  # how often each call was the one to try
+        self._open: dict[tuple, tuple[tuple[Call, ...], int, frozenset]] = {}  # the way there, how far off, the looks
+        for t in beliefs.seen:
+            self._learn(t)
+        skip, dom = _not_to_name(beliefs.start, goal, only), domain(schema, beliefs.seen, beliefs.world, start=beliefs.start)
+        calls = ((way, state, far, call) for way, state in looked_from
+                 for far, refs in enumerate((goal.records, _next_to(goal.records, state, schema)))
+                 for call in _calls_on(refs, schema, _without(state, skip), dom))
+        for way, state, far, call in itertools.islice(calls, LOOKS):
+            look = _looks(call, state, schema)
+            question = (call.name, look) if look not in self._vain[call.name] else call
+            if question in self._open or question is call and (way or call in self._made):
+                continue
+            if beliefs.after(way + (call,), state)[1] == state:
+                self._open[question] = way + (call,), far, look
+
+    def __len__(self) -> int:
+        return len(self._open)
+
+    def tried(self, way: tuple[Call, ...], t: Transition) -> None:
+        """The last call of `way` was made, and this is what happened."""
+        self._learn(t)
+        if t.before == left_by(t):
+            self._open.pop((t.call.name, _looks(t.call, t.before, self._schema)), None)
+        if len(way) == 1:
+            self._open.pop(t.call, None)
+
+    def _learn(self, t: Transition) -> None:
+        name = t.call.name
+        if left_to_engine(self._schema.call(name), t):
+            return
+        look = _looks(t.call, t.before, self._schema)
+        if t.before == left_by(t):
+            self._vain[name].add(look)
+        else:
+            self._does.add(name)
+        self._codes.setdefault((name, self._who(name, look)), set()).add(t.code)
+
+    def _who(self, name: str, look: frozenset) -> frozenset:
+        """What a call's looks say of its caller."""
+        caller = self._schema.call(name).caller
+        return frozenset(x for x in look if any(path[0] == caller for path in x[:-1]))
+
+    def next(self) -> tuple[Call, ...] | None:
+        """The way to the call most worth trying now, with that call at its end; None when there is none.
+
+        Callers like those it always turned away come last, and the goal's own records come before those
+        next to them. The calls take turns, those never seen to do anything first. Each is tried on its
+        shortest way first, as they were found: the other steps of a longer one may be needless, and
+        change what nobody asked for."""
+        def rank(question: tuple) -> tuple:
+            way, far, look = self._open[question]
+            name = way[-1].name
+            turned_away = self._codes.get((name, self._who(name, look)), {0}) <= {401, 403}
+            return turned_away, far, self._turns[name], name in self._does
+
+        if not self._open:
+            return None
+        way = self._open[min(self._open, key=rank)][0]
+        self._turns[way[-1].name] += 1
+        return way
+
+
+def _next_to(records: Container[Ref], state: State, schema: Schema) -> set[Ref]:
+    """The records that these point at, and those that point at them."""
+    out: set[Ref] = set()
+    for typ, recs in state.items():
+        refs = [f for f in schema.record(typ).fields if f.kind == "ref"]
+        for rid, rec in recs.items():
+            for f in refs:
+                to = f.target, rec.get(f.name)
+                if (typ, rid) in records and to[1] is not None:
+                    out.add(to)
+                if to in records:
+                    out.add((typ, rid))
+    return {r for r in out if r not in records}
+
+
+def _calls_on(records: Iterable[Ref], schema: Schema, state: State, dom: Domain) -> Iterator[Call]:
+    """The calls that name one of these records, with every choice of the other arguments, and of
+    a number one of each sign."""
+    dom = replace(dom, ints={name: list({(v > 0) - (v < 0): v for v in sorted(known, reverse=True)}.values())
+                             for name, known in dom.ints.items()})
+    there = sorted((typ, rid) for typ, rid in records if rid in state.get(typ, {}))
+    for sig in schema.calls:
+        for p in sig.params:
+            for rid in [rid for typ, rid in there if p.kind == "record" and p.type == typ]:
+                for bind in _bindings(sig, [n for n in _names(sig) if n != p.name], state, dom):
+                    yield _make(sig, {p.name: rid, **bind})
+
+
 # --------------------------------------------------------------------- doing
 
 
@@ -447,23 +608,29 @@ class Pursuit:
     thoughts: Thoughts  # the last ones
     way: tuple[Call, ...]  # the calls that got there, when it is done
     why: str  # what it isn't sure because of
-    tries: int  # made for this goal
+    tries: int  # made for this goal, the experiments too
     learned: tuple[str, ...]  # the calls whose rules changed
     same_start: bool  # the system began as remembered, so the tries belong with the old ones
     result: LearnResult  # everything it remembers now
+    experiments: int = 0  # the tries of something it had never tried
+    untried: int = 0  # what it could still try
 
 
 def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects: tuple[Expect, ...] = (),
            only: Iterable[Ref] | None = None, steps: int = STEPS, most: int = THOUGHTS, seed: int = 0,
            max_calls: int = 1_000, say: Callable[[str], None] = lambda s: None, note: Callable | None = None,
-           tell: Callable[[str, object], None] = lambda kind, what: None) -> Pursuit:
+           tell: Callable[[str, object], None] = lambda kind, what: None, experiments: int = EXPERIMENTS) -> Pursuit:
     """Go after a goal on the system behind `adapter`, with what `memory` holds, within
-    `max_calls` calls (calls plus reads) and TRIES tries. When it is done, the system is left as
-    it is, with the goal reached.
+    `max_calls` calls (calls plus reads) and TRIES tries. When it knows no way, it tries what it
+    never tried, `experiments` times at most, and thinks again as soon as one did something it
+    didn't expect. An experiment is there to find out: when one gets there, it finds out which
+    call did what, and then does the same again. When it is done, the system is left as it is,
+    with the goal reached.
 
     `tell` hears what happens, in order: ("start", the state), ("thoughts", (Thoughts, the
-    Beliefs they came from)) and ("try", (the way, its transitions, whether that got there)).
-    `note` is that of `think`."""
+    Beliefs they came from)), ("try", (the way, its transitions, whether that got there)),
+    ("untried", the Untried) before it experiments, and for each "experiment" the same as for a
+    try. `note` is that of `think`."""
     mind = _Mind(adapter, schema, expects, seed, max_calls, say, None, None, None)
     mind.recall(memory)
     knew = mind.world
@@ -474,38 +641,63 @@ def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects
     goal.check(mind.start, only)
     tell("start", mind.start)
     failed: list[tuple[tuple[Call, ...], list[Transition], bool]] = []
-    thoughts, way, answer, why, tries = Thoughts("unsure"), (), "unsure", "", 0
-    try:
-        while True:
-            beliefs = _now(mind)
-            thoughts = think(beliefs, goal, only, steps, most, _wrong(beliefs, failed), note)
-            tell("thoughts", (thoughts, beliefs))
-            if thoughts.answer != "way":
-                answer, why = thoughts.answer, thoughts.why
-                break
-            if tries == TRIES:
-                why = f"{TRIES} tries didn't get there"
-                break
-            tries += 1
-            there, first = [False], len(mind.transitions)
+    thoughts, way, answer, why, tries, asked, more = Thoughts("unsure"), (), "unsure", "", 0, 0, 0
+    got_there: tuple[Call, ...] = ()  # by an experiment
 
-            def reached() -> bool:
-                there[0] = goal.holds(_as_it_is(goal, mind, schema))
-                return there[0]
+    def make(kind: str, calls: tuple[Call, ...], whole) -> tuple[bool, list[Transition]]:
+        """Make the calls for real. Whether that got there, and what happened."""
+        there, first = [False], len(mind.transitions)
 
-            def still_gets_there(state: State, left: list[Call]) -> bool:
-                for *_, state in _now(mind).follow(left, state, tuple(mind.tries[-1].calls)):
-                    pass
-                return goal.holds(state)
+        def reached() -> bool:
+            there[0] = goal.holds(_as_it_is(goal, mind, schema))
+            return there[0] and kind == "try"
 
-            tr, _ = mind.run_try(list(thoughts.way), reached=reached, whole=still_gets_there)
-            seen = mind.transitions[first:]
-            tell("try", (thoughts.way, seen, there[0]))
-            if there[0]:
-                answer, way = "done", tuple(tr.calls)
-                break
-            failed.append((thoughts.way[:len(tr.calls)], seen, len(tr.calls) == len(thoughts.way)))
+        tr, _ = mind.run_try(list(calls), reached=reached, whole=whole)
+        seen = mind.transitions[first:]
+        tell(kind, (calls, seen, there[0]))
+        if not there[0]:
+            failed.append((calls[:len(tr.calls)], seen, kind == "try" and len(tr.calls) == len(calls)))
             mind.hindsight()
+        return there[0], seen
+
+    def still_gets_there(state: State, left: list[Call]) -> bool:
+        for *_, state in _now(mind).follow(left, state, tuple(mind.tries[-1].calls)):
+            pass
+        return goal.holds(state)
+
+    try:
+        while answer != "done":
+            beliefs, looked_from = _now(mind), []
+            thoughts = Thoughts("way", got_there, known=True) if got_there else \
+                think(beliefs, goal, only, steps, most, _wrong(beliefs, failed), note, looked_from)
+            tell("thoughts", (thoughts, beliefs))
+            if thoughts.answer == "way":
+                if not got_there and tries - asked == TRIES:
+                    why = f"{TRIES} tries didn't get there"
+                    break
+                tries, got_there = tries + 1, ()
+                if make("try", thoughts.way, still_gets_there)[0]:
+                    answer = "done"
+                continue
+            answer, why = thoughts.answer, thoughts.why
+            if answer != "none" or not experiments:
+                break
+            new, surprised = Untried(beliefs, goal, looked_from, only), False
+            if new and asked < experiments:
+                tell("untried", new)
+            while not surprised and asked < experiments and (calls := new.next()):
+                tries, asked = tries + 1, asked + 1
+                there, seen = make("experiment", calls, True)
+                if there:
+                    got_there, surprised = calls, True
+                for k, t in enumerate(seen, 1):
+                    new.tried(calls[:k], t)
+                    surprised |= beliefs.opens(calls[:k], t)
+            more = len(new)
+            if not surprised:
+                break
+        if answer == "done":
+            way = tuple(mind.tries[-1].calls)
     except BudgetSpent:
         answer, why = "unsure", f"its {max_calls:,} calls were used up"
     except AdapterError as e:
@@ -517,7 +709,7 @@ def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects
     mind.hindsight()
     mind.remember_broken()
     learned = tuple(new.sig.name for new, old in zip(mind.world.calls, knew.calls) if new.cases != old.cases)
-    return Pursuit(answer, thoughts, way, why, tries, learned, mind.start == memory.start, mind.result(False))
+    return Pursuit(answer, thoughts, way, why, tries, learned, mind.start == memory.start, mind.result(False), asked, more)
 
 
 def _now(mind: _Mind) -> Beliefs:

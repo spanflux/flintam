@@ -52,6 +52,19 @@ def test_it_does_what_was_asked(learned_service, monkeypatch, capsys):
     assert f"Try {n + 1} is in behaviour.evidence.jsonl now; the rules stay as they were.\n" in out
 
 
+def test_asked_again_it_does_what_it_remembers(learned_service, capsys):
+    running, folder, _ = learned_service
+    goal = ["goal", "product 2: stock = 5", "product 1: stock = 2", "--config", str(folder)]
+    assert main(goal) == 0
+    first = re.search(r"imagined [\d,]+ calls and found a way:\n((?:  \d\. .*\n)+)", capsys.readouterr().out)[1]
+    assert main([*goal, "--think"]) == 0
+    assert f"It remembers a way that got there:\n{first}Nothing was done" in capsys.readouterr().out
+    assert main(goal) == 0
+    out = capsys.readouterr().out
+    assert f"It remembers a way that got there:\n{first}" in out
+    assert "Done after 1 try." in out
+
+
 def test_like_that_already(learned_service, capsys):
     running, folder, _ = learned_service
     before = files(folder)
@@ -89,19 +102,80 @@ def test_it_goes_by_what_it_did_before_and_says_so(learned_service, capsys, tmp_
 def test_no_way(learned_service, capsys):
     running, folder, _ = learned_service
     before = files(folder)
-    assert main(["goal", "product 1: price = 5", "--config", str(folder), "--steps", "2"]) == 1
+    asked = len(running.shop.requests)
+    assert main(["goal", "product 1: price = 5", "--config", str(folder), "--steps", "2", "--experiments", "0"]) == 1
     out = capsys.readouterr().out
     assert "It knows no way within 2 steps: it looked at everything that far, " in out
+    assert "tried" not in out
+    assert not [r for r in running.shop.requests[asked:] if r[0] != "GET" and "reset" not in r[1]]
     assert files(folder) == before
 
 
-def test_no_way_names_what_was_never_seen_to_work(learned_service, capsys):
-    running, folder, _ = learned_service
+def _never_restocked(folder):
+    """The same evidence without a single restock."""
     path = folder / "behaviour.evidence.jsonl"
     lines = path.read_text().splitlines(keepends=True)
     path.write_text(lines[0] + "".join(x for x in lines[1:] if '"restock"' not in x))
-    assert main(["goal", "product 2: stock = 5", "--config", str(folder), "--think", "--steps", "1"]) == 1
-    assert "Never seen to work on such records: restock. A way that needs it is out of its sight.\n" in capsys.readouterr().out
+
+
+def test_when_it_knows_no_way_it_tries_what_it_never_tried(learned_service, capsys):
+    running, folder, _ = learned_service
+    _never_restocked(folder)
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 0
+    out = capsys.readouterr().out
+    assert running.shop.state["product"][2]["stock"] == 5
+    assert re.search(r"It imagined [\d,]+ calls and knows no way within 3 steps\.\n"
+                     r"There are \d+ things it never tried that might open one\. It tries them, the best first:\n", out)
+    # a small number first, to see what it does
+    assert "restock(p=2, n=1) as user#2 -> 200: product 2: stock 0 -> 1\nThat is new to it, so it thinks again.\n" in out
+    assert "and found a way:\n  1. restock(p=2, n=5) as user#2 -> 200: product 2: stock 0 -> 5\n" in out
+    assert "What it learned about restock:\n" in out
+    assert not WORDS.search(out)
+
+
+def test_what_an_experiment_got_there_with_it_does_again(learned_service, capsys):
+    running, folder, _ = learned_service
+    _never_restocked(folder)
+    assert main(["goal", "product 2: stock > 0", "--config", str(folder)]) == 0
+    out = capsys.readouterr().out
+    assert ("restock(p=2, n=1) as user#2 -> 200: product 2: stock 0 -> 1\nThat gets there, so it does just that:\n"
+            "  1. restock(p=2, n=1) as user#2 -> 200: product 2: stock 0 -> 1\n") in out
+    assert "The app itself says so: product 2: stock > 0.\n" in out
+
+
+def test_only_thinking_says_what_it_would_try(learned_service, capsys):
+    running, folder, _ = learned_service
+    _never_restocked(folder)
+    asked = len(running.shop.requests)
+    goal = ["goal", "product 2: stock = 5", "--config", str(folder), "--think"]
+    assert main(goal) == 1
+    out = capsys.readouterr().out
+    assert "It knows no way within 3 steps: " in out
+    assert "Never seen to work on such records: restock. There may be a way with it that FlintAM doesn't know.\n" in out
+    assert re.search(r"Without --think it would try what it never tried, first restock\(p=2, n=\d\) as user#\d\.\n", out)
+    assert main([*goal, "--experiments", "0"]) == 1
+    assert "Without --think" not in capsys.readouterr().out
+    assert len(running.shop.requests) == asked
+
+
+def test_experiments_that_open_nothing(learned_service, capsys):
+    running, folder, _ = learned_service
+    _never_restocked(folder)
+    n = len(read_evidence(folder / "behaviour.evidence.jsonl"))
+    assert main(["goal", "product 1: price = 5", "--config", str(folder), "--steps", "1", "--experiments", "2"]) == 1
+    out = capsys.readouterr().out
+    assert "\n  1. " in out and "\n  2. " in out and "\n  3. " not in out
+    assert "It tried 2 things it had never tried, and none opened a way.\n" in out
+    assert "Guess: " not in out  # each is told in one line
+    assert re.search(r"It could try \d+ more; allow that with --experiments\.\n", out)
+    assert len(read_evidence(folder / "behaviour.evidence.jsonl")) == n + 2
+
+
+def test_an_experiment_names_the_steps_before_it(learned_service, capsys):
+    running, folder, _ = learned_service
+    _never_restocked(folder)
+    assert main(["goal", "product 1: price = 5", "--config", str(folder), "--steps", "2"]) == 1
+    assert re.search(r"\n  \d+\. \w+\(.*\) as user#\d, after \w+\(.*\) as user#\d -> \d+: ", capsys.readouterr().out)
 
 
 def test_not_sure_when_it_couldnt_look_far_enough(learned_service, capsys):
@@ -238,14 +312,27 @@ def test_everything_goes_to_a_file(learned_service, capsys, tmp_path):
     thoughts = [x for x in lines if "from" in x]
     came_to = next(x for x in lines if "imagined" in x)
     assert len(thoughts) == came_to["imagined"]
-    assert (came_to["thinking"], came_to["answer"]) == (1, "way")
+    assert (came_to["thinking"], came_to["answer"], "known" in came_to) == (1, "way", False)
     last = thoughts[-1]
     assert last["call"] == {"name": "restock", "args": {"p": 2, "n": 5}, "caller": 2} == came_to["way"][0]
     assert (last["from"], last["code"], last["changes"]) == (0, 200, {"product 2": {"stock": [0, 5]}})
     done = next(x for x in lines if "try" in x)
     assert (done["code"], done["changes"], done["expected"]) == \
         (200, {"product 2": {"stock": [0, 5]}}, {"code": 200, "changes": {"product 2": {"stock": [0, 5]}}})
-    assert lines[-1] == {"answer": "done", "tries": 1, "way": came_to["way"], "learned": []}
+    assert lines[-1] == {"answer": "done", "tries": 1, "experiments": 0, "way": came_to["way"], "learned": []}
+    assert "experiment" not in done
+
+
+def test_the_file_tells_experiments_from_the_way(learned_service, tmp_path):
+    running, folder, _ = learned_service
+    _never_restocked(folder)
+    path = tmp_path / "thoughts.jsonl"
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder), "--out", str(path)]) == 0
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    made = [x for x in lines if "try" in x]
+    assert made[0]["experiment"] is True and "experiment" not in made[-1]
+    assert lines[0]["experiments"] == 20
+    assert lines[-1]["experiments"] == len({x["try"] for x in made if "experiment" in x}) > 0
 
 
 def test_the_file_says_what_each_step_was_expected_to_do_after_the_one_before(learned_service, tmp_path):
@@ -264,11 +351,64 @@ def test_the_file_says_what_each_step_was_expected_to_do_after_the_one_before(le
     assert steps[1]["changes"] == {"product 2": {"stock": [0, 5]}}
 
 
+def test_the_file_goes_by_what_the_same_steps_did_before(learned_service, tmp_path):
+    running, folder, _ = learned_service
+    evidence = folder / "behaviour.evidence.jsonl"
+    n = max(t.n for t in read_evidence(evidence))
+    fill = {"name": "restock", "args": {"p": 2, "n": 5}, "caller": 2}
+    order = {"name": "create_order", "args": {"p": 1, "qty": 1, "coupon": False}, "caller": 1}
+
+    def ordered(status):
+        made = {"status": status, "coupon": False, "items": 1, "product": 1}
+        return {"after": {"order": {"1": made}, "product": {"1": {"price": 10, "stock": 2}}},
+                "touched": [["order", 1], ["product", 1]], "cut": False}
+    # an order starts unpaid, but once, with product 2 filled up first, it started paid: no rule can say why
+    alone = {"test": False, "calls": [order], "outcomes": [{"code": 201, "created": ["order", 1]}], "reads": [ordered("unpaid")]}
+    filled = {"after": {"product": {"2": {"price": 5, "stock": 5}}}, "touched": [["product", 2]], "cut": False}
+    both = {"test": False, "calls": [fill, order], "outcomes": [{"code": 200, "created": None}, *alone["outcomes"]],
+            "reads": [filled, ordered("paid")]}
+    with evidence.open("a") as f:
+        f.writelines(json.dumps({"try": n + k, **x}) + "\n" for k, x in enumerate([alone, alone, alone, both], 1))
+    path = tmp_path / "thoughts.jsonl"
+    assert main(["goal", "product 1: stock = 2", "product 2: stock = 5", "--config", str(folder), "--out", str(path)]) == 0
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    step = [x for x in lines if "try" in x][1]
+    assert step["expected"]["changes"]["order 1"]["status"] == [None, "paid"]
+    assert step["changes"]["order 1"]["status"] == [None, "unpaid"]
+    # and the file says that it remembered this way
+    assert next(x for x in lines if "imagined" in x)["known"] is True
+
+
+def test_a_step_on_the_way_that_did_nothing_this_time_is_named(learned_service, capsys):
+    running, folder, _ = learned_service
+    _never_restocked(folder)
+    assert TRUE.count(", p.stock -= qty") == 1 and "case p.stock >= qty -> 201, new order(" in TRUE
+    running.shop.world = parse(TRUE.replace("case p.stock >= qty -> 201, new order(status=unpaid, coupon=coupon, "
+                                            "items=qty, product=p), p.stock -= qty", "case p.stock >= qty -> 202"))
+    assert main(["goal", "product 1: price = 5", "--config", str(folder), "--steps", "2"]) == 1
+    assert re.search(r"\n  \d+\. .*, after create_order\(.*\) as user#\d -> \d+: .*\n"
+                     r"create_order\(.*\) as user#\d did nothing this time\. That is new to it, so it thinks again\.\n",
+                     capsys.readouterr().out)
+
+
+def test_a_step_on_the_way_that_did_something_new_is_named(learned_service, capsys):
+    running, folder, _ = learned_service
+    _never_restocked(folder)
+    assert "new order(status=unpaid" in TRUE
+    running.shop.world = parse(TRUE.replace("new order(status=unpaid", "new order(status=paid"))  # today it starts paid
+    assert main(["goal", "product 1: price = 5", "--config", str(folder), "--steps", "2"]) == 1
+    out = capsys.readouterr().out
+    assert re.search(r"\n  \d+\. .*, after create_order\(.*\) as user#\d -> \d+: .*\n"
+                     r"create_order\(.*\) as user#\d did something new to it: .*makes order 1 \(status=paid, .*\. "
+                     r"It thinks again\.\n", out)
+
+
 @pytest.mark.parametrize("argv, says", [
     (["goal", "product 2 has 5"], "a goal is written like this: order 3: status = paid"),
     (["goal", "product 2: stock = 5", "--only", "product"], "records are written like this: order 3, product 1"),
     (["goal", "product 2: stock = 5", "--steps", "0"], "--steps needs at least 1"),
     (["goal", "product 2: stock = 5", "--thoughts", "0"], "--thoughts needs at least 1"),
+    (["goal", "product 2: stock = 5", "--experiments", "-1"], "--experiments can't be below 0"),
 ])
 def test_what_makes_no_sense_is_said_before_anything_is_done(learned_service, capsys, argv, says):
     running, folder, _ = learned_service
