@@ -95,6 +95,24 @@ class Goal:
                    and all(holds(t, {w.type: w.id}, state, _alone(w.type), self.schema) for t in w.tests)
                    for w in self.wishes)
 
+    def look(self, read: Callable[[Ref], dict | None]) -> dict[Ref, dict | None]:
+        """The records it looks at, as `read` gives them: its own, and those that its conditions
+        lead to. None for one that is gone."""
+        out: dict[Ref, dict | None] = {}
+
+        def see(typ: str, rid: int | None) -> dict | None:
+            if rid is not None and (typ, rid) not in out:
+                out[typ, rid] = read((typ, rid))
+            return out.get((typ, rid))
+
+        for w in self.wishes:
+            rec = see(w.type, w.id)
+            for t in w.tests:
+                for path in (t.left, t.right) if isinstance(t.right, tuple) else (t.left,):
+                    if rec and len(path) > 2:
+                        see(self.schema.record(w.type).field(path[1]).target, rec.get(path[1]))
+        return out
+
     def numbers(self, state: State) -> set[int]:
         """The numbers that would make a condition true, and what each is away from the number
         there is now: a goal of 50 needs a 50, or the 47 that are missing."""
@@ -302,10 +320,14 @@ class Beliefs:
         saw = self._saw(way, t.before)
         return saw == (t.code, left_by(t)) if saw else predicts(self.world, t)
 
-    def opens(self, way: tuple[Call, ...], t: Transition) -> bool:
+    def opens(self, way: tuple[Call, ...], t: Transition, goal: Goal) -> bool:
         """Whether the last call of `way` did something this didn't expect, or didn't do what it
-        expected. Another refusal than the one it expected opens no way."""
-        return not self.foresaw(way, t) and not t.before == left_by(t) == self.after(way, t.before)[1]
+        expected. What it did to a record of the goal without naming it counts too. Another refusal
+        than the one it expected opens no way."""
+        thought, after = self.after(way, t.before)[1], left_by(t)
+        aside = [ref for ref in goal.look(lambda ref: after.get(ref[0], {}).get(ref[1])) if ref[1] in t.aside.get(ref[0], {})]
+        return any(after.get(typ, {}).get(rid) != thought.get(typ, {}).get(rid) for typ, rid in aside) \
+            or not self.foresaw(way, t) and not t.before == after == thought
 
     def ways_to(self, goal: Goal) -> Iterator[tuple[Call, ...]]:
         """The ways it took before that got there. One of which a call does something else by now
@@ -645,20 +667,22 @@ def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects
     got_there: tuple[Call, ...] = ()  # by an experiment
 
     def make(kind: str, calls: tuple[Call, ...], whole) -> tuple[bool, list[Transition]]:
-        """Make the calls for real. Whether that got there, and what happened."""
-        there, first = [False], len(mind.transitions)
+        """Make the calls for real, until the goal is reached. Whether it is, and what happened."""
+        there, first = False, len(mind.transitions)
 
-        def reached() -> bool:
-            there[0] = goal.holds(_as_it_is(goal, mind, schema))
-            return there[0] and kind == "try"
+        def seek() -> tuple[dict[Ref, dict | None], bool]:
+            nonlocal there
+            now = goal.look(mind.io.read)
+            there = goal.holds(_situation(now))
+            return now, there
 
-        tr, _ = mind.run_try(list(calls), reached=reached, whole=whole)
+        tr, _ = mind.run_try(list(calls), whole=whole, seek=seek, stay=kind == "try")
         seen = mind.transitions[first:]
-        tell(kind, (calls, seen, there[0]))
-        if not there[0]:
+        tell(kind, (calls, seen, there))
+        if not there:
             failed.append((calls[:len(tr.calls)], seen, kind == "try" and len(tr.calls) == len(calls)))
             mind.hindsight()
-        return there[0], seen
+        return there, seen
 
     def still_gets_there(state: State, left: list[Call]) -> bool:
         for *_, state in _now(mind).follow(left, state, tuple(mind.tries[-1].calls)):
@@ -689,10 +713,10 @@ def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects
                 tries, asked = tries + 1, asked + 1
                 there, seen = make("experiment", calls, True)
                 if there:
-                    got_there, surprised = calls, True
+                    got_there, surprised = calls[:len(seen)], True
                 for k, t in enumerate(seen, 1):
                     new.tried(calls[:k], t)
-                    surprised |= beliefs.opens(calls[:k], t)
+                    surprised |= beliefs.opens(calls[:k], t, goal)
             more = len(new)
             if not surprised:
                 break
@@ -723,21 +747,10 @@ def _wrong(beliefs: Beliefs, failed: list) -> set[tuple[Call, ...]]:
             if whole or not all(beliefs.foresaw(way[:k], t) for k, t in enumerate(seen, 1))}
 
 
-def _as_it_is(goal: Goal, mind: _Mind, schema: Schema) -> State:
-    """The goal's records as the system gives them now, and those their conditions lead to."""
-    state: State = {}
-
-    def read(typ: str, rid: int | None) -> dict | None:
-        if rid is not None and rid not in state.get(typ, {}):
-            rec = mind.io.read((typ, rid))
-            if rec is not None:
-                state.setdefault(typ, {})[rid] = rec
-        return state.get(typ, {}).get(rid)
-
-    for w in goal.wishes:
-        rec = read(w.type, w.id)
-        for t in w.tests:
-            for path in (t.left, t.right) if isinstance(t.right, tuple) else (t.left,):
-                if rec and len(path) > 2:
-                    read(schema.record(w.type).field(path[1]).target, rec.get(path[1]))
-    return state
+def _situation(now: dict[Ref, dict | None]) -> State:
+    """The records that are there."""
+    out: State = {}
+    for (typ, rid), rec in now.items():
+        if rec is not None:
+            out.setdefault(typ, {})[rid] = rec
+    return out

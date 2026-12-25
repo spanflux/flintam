@@ -65,6 +65,23 @@ def test_asked_again_it_does_what_it_remembers(learned_service, capsys):
     assert "Done after 1 try." in out
 
 
+def test_when_it_is_there_before_the_last_step_it_stops_and_says_so(learned_service, capsys, monkeypatch):
+    running, folder, _ = learned_service
+    dispatch = running.shop.dispatch
+
+    def both_at_once(method, path, headers, raw):
+        answer = dispatch(method, path, headers, raw)
+        if method == "POST" and path != "/__reset":
+            running.shop.state["product"][1]["stock"], running.shop.state["product"][2]["stock"] = 2, 5
+        return answer
+    monkeypatch.setattr(running.shop, "dispatch", both_at_once)
+    out = folder / "goal.jsonl"
+    assert main(["goal", "product 2: stock = 5", "product 1: stock = 2", "--config", str(folder), "--out", str(out)]) == 0
+    said = capsys.readouterr().out
+    assert "The goal was reached after 1 of the 2 steps, so it stopped there.\nDone after 1 try." in said
+    assert len(json.loads(out.read_text().splitlines()[-1])["way"]) == 1
+
+
 def test_like_that_already(learned_service, capsys):
     running, folder, _ = learned_service
     before = files(folder)

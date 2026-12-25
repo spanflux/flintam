@@ -319,6 +319,87 @@ def test_it_tries_calls_on_the_record_that_the_goals_own_points_at(remember):
     assert (p.answer, names(p.way), p.experiments) == ("done", ["cancel"], 1)
 
 
+def again(p, app, tmp_path, *texts, **kw):
+    """The same or another goal, with what it remembers after `p`."""
+    write_evidence(p.result, tmp_path / "now.jsonl", app.schema)
+    return go(app, read_memory(tmp_path / "now.jsonl"), *texts, **kw)
+
+
+def test_what_a_call_did_to_the_goals_record_without_naming_it_is_remembered(remember, tmp_path):
+    memory = remember(Voiding(BILLS, BILLED), [[call("cancel", o=2)]])
+    p = go(Voiding(BILLS, BILLED), memory, "payment 1: status = void")
+    p = again(p, Voiding(BILLS, BILLED), tmp_path, "payment 1: status = void")
+    assert (p.answer, names(p.way), p.thoughts.known) == ("done", ["cancel"], True)
+    assert (p.tries, p.experiments) == (1, 0)
+
+
+class Wearing(MemoryAdapter):
+    """Lighting the lamp wears the door's hinge down, which nothing says."""
+
+    def call(self, c):
+        out = super().call(c)
+        if c.name == "light" and out.code == 200:
+            doors = self.state["door"]
+            self.state = {**self.state, "door": {**doors, 1: {**doors[1], "hinge": doors[1]["hinge"] - 1}}}
+        return out
+
+
+HINGES = parse("""
+world hinges
+record user
+  role {member}
+record lamp
+  lit bool
+record door
+  lamp -> lamp
+  hinge int
+  open bool
+call light(lamp l) as user u
+  else -> 200, l.lit = true
+call knock(door d) as user u
+  else -> 409
+call push(door d) as user u
+  case d.hinge > 2 -> 409
+  else -> 200, d.open = true
+""")
+HUNG = {"user": {1: {"role": "member"}}, "lamp": {1: {"lit": False}, 2: {"lit": False}},
+        "door": {1: {"lamp": 1, "hinge": 3, "open": False}, 2: {"lamp": 2, "hinge": 2, "open": False}}}
+
+
+def test_what_a_step_did_to_the_goals_record_opens_new_ways(remember):
+    memory = remember(Wearing(HINGES, HUNG), [[call("light", l=1)], [call("knock", d=1)], [call("push", d=1)], [call("push", d=2)]])
+    # it knows that it can light the lamp, and never looked at the door when it did
+    assert step(believes(HINGES.schema, memory).world, HUNG, call("light", l=1))[1]["door"] == HUNG["door"]
+    p = go(Wearing(HINGES, HUNG), memory, "door 1: open = true")
+    assert experiments(p, memory) == [["light", "knock"]]
+    # knocking did nothing, but on the way there it saw what the light does, and it knows the rest
+    assert (p.answer, names(p.way), p.tries) == ("done", ["light", "push"], 2)
+
+
+def test_an_experiment_ends_where_the_goal_is_reached(remember):
+    nagging = parse("""
+world nagging
+record user
+  role {member}
+record order
+  status {paid, canceled}
+record payment
+  order -> order
+  status {completed, void}
+call cancel(order o) as user u
+  case o.status = paid -> 200, o.status = canceled
+  else -> 409
+call nag(order o) as user u
+  else -> 409
+""")
+    memory, told = remember(Voiding(nagging, BILLED), [[call("cancel", o=1)], [call("nag", o=1)]]), []
+    p = go(Voiding(nagging, BILLED), memory, "payment 1: status = void",
+           tell=lambda kind, what: told.append((names(what[0]), [t.code for t in what[1]], what[2])) if kind == "experiment" else None)
+    # it knew that it can cancel the order, and not what that does to the payment
+    assert told == [(["cancel", "nag"], [200], True)]
+    assert (p.answer, names(p.way), p.tries) == ("done", ["cancel"], 2)
+
+
 def test_experiments_too_name_only_the_records_they_may(remember):
     memory = remember(Voiding(BILLS, BILLED), [[call("cancel", o=2)]])
     p = go(Voiding(BILLS, BILLED), memory, "payment 1: status = void", only=parse_records("payment 1", BILLS.schema))

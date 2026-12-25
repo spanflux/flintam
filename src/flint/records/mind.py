@@ -342,7 +342,8 @@ class _Mind:
 
     def run_try(self, calls: list[Call], watch: tuple[Expect, ...] = (),
                 whole: bool | Callable[[State, list[Call]], bool] = False,
-                reached: Callable[[], bool] | None = None) -> tuple[Try, bool]:
+                seek: Callable[[], tuple[dict[Ref, dict | None], bool]] | None = None,
+                stay: bool = False) -> tuple[Try, bool]:
         """Reset, then make the calls, guessing each outcome first. Stops at
         the first surprise. Returns the try and whether every guess held.
         After each call, the expects in `watch` are checked on the records as
@@ -350,23 +351,26 @@ class _Mind:
         ends there too. With `whole`, a wrong guess is relearned from and the
         try goes on: two steps in both orders need both steps. It can also be
         asked each time, with the state and the calls still to make.
-        `reached` is asked once the calls are made. When it says yes, the
-        system is left as it is: finding out which call made a change means
-        starting it over, so the calls in doubt are left out of learning."""
+        `seek` is for a goal: after each call it reads the goal's records,
+        gives them as they are now, and says whether the goal is reached. The
+        try ends as soon as it is. With `stay` the system is then left as it
+        is: finding out which call made a change means starting it over, so
+        the calls in doubt are left out of learning."""
         first = len(self.transitions)
         try:
-            out = self._make_try(calls, watch, whole)
-            if reached is not None and reached():
+            tr, held, there = self._make_try(calls, watch, whole, seek)
+            if there and stay:
                 self.cut |= {first + k for k, _ in self._doubts(first)}
-                return out
+                return tr, held
         except (BudgetSpent, AdapterError, KeyboardInterrupt):
             self.cut |= {first + k for k, _ in self._doubts(first)}
             raise
-        return (out[0], False) if self._settle(first) else out
+        return tr, not self._settle(first) and held
 
     def _make_try(self, calls: list[Call], watch: tuple[Expect, ...],
-                  whole: bool | Callable[[State, list[Call]], bool]) -> tuple[Try, bool]:
-        held = True
+                  whole: bool | Callable[[State, list[Call]], bool],
+                  seek: Callable[[], tuple[dict[Ref, dict | None], bool]] | None) -> tuple[Try, bool, bool]:
+        held, there = True, False
         n = len(self.tries) + 1
         self.io.reset()
         tr = Try(n, [], [], self.io.calls_made)
@@ -406,6 +410,8 @@ class _Mind:
                     cut = self._look_around(call, state, touched, aside, look)
                 if cut is None and self.unlinked and 200 <= out.code < 300:
                     cut = self._look_unlinked(call, state, new_state, touched, aside, watch)
+            if cut is None and seek:
+                there, cut = self._look_at_goal(call, state, touched, aside, seek)
             t = Transition(call, state, out.code, after, frozenset(touched), n, at, aside)
             if aside:
                 new_state = left_by(t)
@@ -436,12 +442,14 @@ class _Mind:
                 self.relearn(call.name)
                 left = [self._as_made(c, ids) for c in calls[len(tr.calls):]]
                 if not (whole(new_state, left) if callable(whole) else whole):
-                    return tr, False
+                    return tr, False, there
                 held = False
             if broke:
-                return tr, False
+                return tr, False, there
+            if there:
+                break
             state = new_state
-        return tr, held
+        return tr, held, there
 
     # ---------------------------------------------------- changes out of sight
 
@@ -572,6 +580,26 @@ class _Mind:
             self.looked_at.add(key)
             self.unlinked_read.add(typ)
         return None
+
+    def _look_at_goal(self, call: Call, state: State, touched: set[Ref], aside: State,
+                      seek: Callable[[], tuple[dict[Ref, dict | None], bool]]) -> tuple[bool, Exception | None]:
+        """Read the goal's records. What the call changed of those that weren't
+        read yet is added to `aside`. Returns whether the goal is reached, and
+        what cut it short, if anything."""
+        try:
+            now, there = seek()
+        except (BudgetSpent, AdapterError) as e:
+            return False, e
+        for (typ, rid), rec in now.items():
+            old = state.get(typ, {}).get(rid)
+            if (typ, rid) in touched or rid in aside.get(typ, {}) or rec == old:
+                continue
+            aside.setdefault(typ, {})[rid] = rec
+            if old is None:
+                self.makes.setdefault(call.name, set()).add(typ)
+            else:
+                self._goes_further(call, typ, old)
+        return there, None
 
     def _tied(self, call: Call, typ: str, rec: dict) -> frozenset[str]:
         """The record's reference fields that name one of the call's arguments."""

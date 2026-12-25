@@ -140,7 +140,7 @@ def _go(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Out, confi
                 last = seen[-1]
                 print(f"  {now['experiments']}. {_after(tuple(t.call for t in seen))} -> {last.code}: "
                       f"{_changes_text(last.before, left_by(last))}", flush=True)
-                new = [t for k, t in enumerate(seen, 1) if now["beliefs"].opens(way[:k], t)]
+                new = [t for k, t in enumerate(seen, 1) if now["beliefs"].opens(way[:k], t, goal)]
                 if last in new and not reached:
                     print("That is new to it, so it thinks again.", flush=True)
                 elif new and not reached:
@@ -148,6 +148,8 @@ def _go(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Out, confi
                     print(f"{call_text(t.call)} " + (
                         "did nothing this time. That is new to it, so it thinks again." if t.before == left_by(t) else
                         f"did something new to it: {_changes_text(t.before, left_by(t))}. It thinks again."), flush=True)
+            elif reached and len(seen) < len(way):
+                print(f"The goal was reached after {len(seen)} of the {len(way)} steps, so it stopped there.", flush=True)
             elif not reached:
                 print("That didn't get there. It learned from it and thinks again." if surprised else
                       "It went as expected, yet the app itself says the goal isn't reached. It looks for another way.",

@@ -399,14 +399,31 @@ def test_a_refused_call_that_did_it_anyway_counts(remember):
     assert (p.answer, p.tries) == ("done", 1)
 
 
+class Eager(MemoryAdapter):
+    """Unwrapping an order refunds it at once, and nothing says so."""
+
+    def call(self, c):
+        out = super().call(c)
+        if c.name == "unwrap":
+            self.state["order"][dict(c.args)["o"]]["status"] = "refunded"
+        return out
+
+
+def test_it_stops_as_soon_as_the_goal_is_reached(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED + [[call("refund", o=2)], [call("ship", 2, o=2), call("refund", o=2)]])
+    p = go(Eager(SHOP, START), memory, "order 2: status = refunded")
+    assert names(p.thoughts.way) == ["ship", "unwrap", "refund"]
+    assert (p.answer, names(p.way), p.tries) == ("done", ["ship", "unwrap"], 1)
+
+
 class Secret(MemoryAdapter):
-    """Paying the order also changes its parcel's label, which nothing says."""
+    """Paying the first order also changes its parcel's label, which nothing says."""
 
     def call(self, c):
         out = super().call(c)
         if c.name == "pay" and out.code == 200:
-            parcel = self.state["parcel"][1]
-            self.state["parcel"] = {1: {**parcel, "label": parcel["label"] + 1}}
+            parcels = self.state["parcel"]
+            self.state["parcel"] = {**parcels, 1: {**parcels[1], "label": parcels[1]["label"] + 1}}
         return out
 
 
@@ -415,27 +432,32 @@ world parcels
 record user
   role {member}
 record order
-  status {unpaid, paid}
+  status {unpaid, paid, sent, closed}
 record parcel
-  state {ready, sent}
+  order -> order
   label int
 call pay(order o) as user u
   case o.status = unpaid -> 200, o.status = paid
   else -> 409
 call send(parcel p) as user u
-  case p.state = ready -> 200, p.state = sent
+  case p.order.status = paid -> 200, p.order.status = sent
+  else -> 409
+call close(order o) as user u
+  case o.status = sent -> 200, o.status = closed
   else -> 409
 """)
-PACKED = {"user": {1: {"role": "member"}}, "order": {1: {"status": "unpaid"}}, "parcel": {1: {"state": "ready", "label": 5}}}
+PACKED = {"user": {1: {"role": "member"}}, "order": {1: {"status": "unpaid"}, 2: {"status": "paid"}, 3: {"status": "sent"}},
+          "parcel": {n: {"order": n, "label": 5} for n in (1, 2, 3)}}
+POSTED = [[call("pay", o=1)], [call("pay", o=2)], [call("send", p=1)], [call("send", p=2)], [call("close", o=3)], [call("close", o=1)]]
 
 
 def test_the_app_is_left_with_the_goal_reached(remember):
-    memory = remember(Secret(PARCELS, PACKED), [[call("pay", o=1)], [call("send", p=1)]])
+    memory = remember(Secret(PARCELS, PACKED), POSTED)
     app = Secret(PARCELS, PACKED)
-    p = go(app, memory, "order 1: status = paid", "parcel 1: state = sent")
-    assert p.answer == "done"
-    # finding out which call changed the label would have meant starting the app over
-    assert (app.state["order"][1]["status"], app.state["parcel"][1]["state"]) == ("paid", "sent")
+    p = go(app, memory, "order 1: status = sent")
+    assert (p.answer, names(p.way)) == ("done", ["pay", "send"])
+    # finding out which call changed the parcel's label would have meant starting the app over
+    assert app.state["order"][1]["status"] == "sent"
     assert p.result.cut  # and what isn't clear is not learned from
 
 
@@ -494,14 +516,14 @@ def test_stopped_by_hand_it_keeps_what_it_learned(remember):
 def test_stopped_by_hand_during_its_last_look_nothing_unclear_is_learned(remember):
     class LastLook(Secret):
         def read(self, ref):
-            if self.state["parcel"][1]["state"] == "sent" and ref[0] == "order":
+            if self.state["order"][1]["status"] == "closed":
                 raise KeyboardInterrupt
             return super().read(ref)
 
-    memory = remember(Secret(PARCELS, PACKED), [[call("pay", o=1)], [call("send", p=1)]])
-    p = go(LastLook(PARCELS, PACKED), memory, "order 1: status = paid", "parcel 1: state = sent")
+    p = go(LastLook(PARCELS, PACKED), remember(Secret(PARCELS, PACKED), POSTED), "order 1: status = closed")
     assert (p.answer, p.why, p.tries) == ("unsure", "you stopped it", 1)
-    assert p.result.cut
+    assert names(p.result.tries[-1].calls) == ["pay", "send"]  # what closing it did was never read
+    assert p.result.cut  # and who changed the label isn't clear
 
 
 def test_stopped_by_hand_while_it_first_thinks(remember):
