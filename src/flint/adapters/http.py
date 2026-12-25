@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -12,12 +13,13 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote
 
-from flint.adapters.base import AdapterError
+from flint.adapters.base import AdapterError, Unreadable
 from flint.adapters.config import CallConfig, ConfigError, ServiceConfig, split_request
 from flint.adapters.sandbox import SandboxError, allowed_call, check_host
 from flint.records.schema import Call, Outcome, Ref, Schema, Value
 
 TIMEOUT = 10  # seconds
+NO_ANSWER = (OSError, ValueError, http.client.HTTPException)  # unreachable, timed out, broken off
 PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
 
 
@@ -111,7 +113,7 @@ def wait_ready(base: str, timeout: float) -> bool:
                 return True
         except urllib.error.HTTPError:
             return True
-        except (OSError, ValueError):
+        except NO_ANSWER:
             if time.monotonic() >= end:
                 return False
             time.sleep(0.25)
@@ -175,11 +177,12 @@ class HttpAdapter:
         for key, value in self._auth(user).items():
             request.add_header(key, value)
         try:
-            with _OPENER.open(request, timeout=TIMEOUT) as response:
-                code, raw = response.status, response.read()
-        except urllib.error.HTTPError as e:
-            code, raw = e.code, e.read()
-        except (OSError, ValueError) as e:  # unreachable, timed out, cut off
+            try:
+                with _OPENER.open(request, timeout=TIMEOUT) as response:
+                    code, raw = response.status, response.read()
+            except urllib.error.HTTPError as e:
+                code, raw = e.code, e.read()
+        except NO_ANSWER as e:
             raise AdapterError(f"{method} {path}: no answer from {self.config.base} ({type(e).__name__})") from None
         return code, _json_or_none(raw)
 
@@ -246,7 +249,7 @@ class HttpAdapter:
         else:
             return None
         if not 200 <= code < 300:
-            raise AdapterError(f"reading {rtype} {ident} answered {code}")
+            raise Unreadable(f"reading {rtype} {ident} answered {code}", code)
         payload = _the_record(payload)
         if not isinstance(payload, dict):
             return None
@@ -270,7 +273,7 @@ class HttpAdapter:
             self.calls_made += 1
             code, payload = self._send(method, path, None, reader)
             if not 200 <= code < 300:
-                raise AdapterError(f"listing {type} answered {code}")
+                raise Unreadable(f"listing {type} answered {code}", code)
             key = self.config.records[type].key
             ids.update(r[key] for r in _the_list(payload) or []
                        if isinstance(r, dict) and isinstance(r.get(key), int)

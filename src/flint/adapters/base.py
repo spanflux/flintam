@@ -15,6 +15,14 @@ class AdapterError(RuntimeError):
     """The system could not be reached or answered in a way the adapter can't use."""
 
 
+class Unreadable(AdapterError):
+    """The system refused to show a record, or to list a type, with this code."""
+
+    def __init__(self, message: str, code: int):
+        super().__init__(message)
+        self.code = code
+
+
 class Adapter(Protocol):
     schema: Schema
     calls_made: int  # calls plus reads

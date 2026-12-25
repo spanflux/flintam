@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import traceback
 from pathlib import Path
 from collections.abc import Iterable, Iterator
 from typing import TextIO
@@ -733,6 +734,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except (ParseError, ValueError) as e:
         print(f"flint: {e}", file=sys.stderr)
+        return 2
+    except Exception:
+        if args.command not in ("diff", "replay"):
+            raise
+        traceback.print_exc()  # Python would end with 1, which here means that something changed
         return 2
 
 

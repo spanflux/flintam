@@ -45,6 +45,7 @@ class TinyShop:
         self.redirect_to = ""
         self.forbidden: set[str] = set()  # paths answered 403
         self.fail_after: int | None = None  # answer 500 to every request past this many
+        self.breaks_off = False  # send half of every answer, then close the connection
         self.reset()
 
     def reset(self):
@@ -135,7 +136,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Location", self.server.shop.redirect_to + "/orders")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(data[:len(data) // 2] if shop.breaks_off else data)
+        self.close_connection = self.close_connection or shop.breaks_off
 
     def do_GET(self):
         self.handle_any("GET")

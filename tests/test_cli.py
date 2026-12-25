@@ -3,6 +3,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from flint import make
 from flint.agents.random_agent import run_random
 from flint.cli import main, play_loop
@@ -46,6 +48,19 @@ def test_check_fails_on_broken_game(tmp_path, monkeypatch, capsys):
 
 def test_unknown_game_is_an_error(capsys):
     assert main(["check", "nope"]) == 2
+
+
+def test_an_unexpected_error_is_not_taken_for_a_change(monkeypatch, capsys):
+    """Exit code 1 of `flint diff` and `flint replay` means that something changed."""
+    def broken(*args):
+        raise RuntimeError("out of the blue")
+    monkeypatch.setattr("flint.tool.commands._service", broken)
+    for command in ("diff", "replay"):
+        assert main([command]) == 2
+        err = capsys.readouterr().err
+        assert "Traceback" in err and "out of the blue" in err
+    with pytest.raises(RuntimeError):  # the web app stops a command of its own with an error
+        main(["why", "1"])
 
 
 def test_play_loop_quits_cleanly():

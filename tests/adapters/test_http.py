@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from flint.adapters.base import Unreadable
 from flint.adapters.config import CallConfig, ConfigError, load_config
 from flint.adapters.draft import draft_config
 from flint.adapters.http import AdapterError, HttpAdapter, check_match
@@ -199,6 +200,26 @@ def test_unreachable_service_is_an_adapter_error():
     config, schema = tiny("http://127.0.0.1:1")
     with pytest.raises(AdapterError, match="127.0.0.1:1"):
         HttpAdapter(config, schema).call(Call("pay", (("o", 1),), caller=1))
+
+
+@pytest.mark.parametrize("rid", [1, 99])  # an answer of 200, and one of 404
+def test_an_answer_that_breaks_off_is_an_adapter_error(served, rid):
+    running = served()
+    config, schema = tiny(running.url)
+    running.shop.breaks_off = True
+    with pytest.raises(AdapterError, match=f"GET /products/{rid}: no answer from"):
+        HttpAdapter(config, schema).read(("product", rid))
+
+
+@pytest.mark.parametrize("ask, said", [(lambda a: a.read(("product", 1)), "reading product 1 answered 500"),
+                                       (lambda a: a.list("product"), "listing product answered 500")])
+def test_a_read_or_list_that_is_refused_says_with_which_code(served, ask, said):
+    running = served()
+    config, schema = tiny(running.url)
+    running.shop.fail_after = 0
+    with pytest.raises(Unreadable, match=said) as e:
+        ask(HttpAdapter(config, schema))
+    assert isinstance(e.value, AdapterError) and e.value.code == 500
 
 
 def test_reset_cmd_runs_without_a_shell(served, tmp_path):
