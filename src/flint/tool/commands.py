@@ -14,7 +14,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from flint.adapters.base import Counted
+from flint.adapters.base import AdapterError, Counted
 from flint.adapters.config import ConfigError, ServiceConfig, load_config
 from flint.adapters.draft import draft_config
 from flint.adapters.http import HttpAdapter
@@ -24,7 +24,7 @@ from flint.records.mind import _word, learn
 from flint.records.rules import Expect
 from flint.records.schema import Call, Schema
 from flint.tool.diff import compare_domain, diff
-from flint.tool.replay import RecordChange, Replays, Step, matches, same_outcome
+from flint.tool.replay import ANY, RecordChange, Replays, Step, matches, same_outcome
 from flint.records.memory import Memory, fingerprint, read_memory
 from flint.tool.rulesfile import (
     EVIDENCE_NAME,
@@ -315,18 +315,19 @@ def cmd_replay(args) -> int:
     else:
         chosen = tries
     bad = 0
-    again = Replays(adapter)
-    for t in chosen:
-        steps = again(t)
+    again = Replays(adapter, tries)
+    for t, steps in again.all(chosen):
         ok = matches(t, steps)
         bad += not ok
         slowly = ", with a pause before each call" if t.n in again.slow else ""
         if len(chosen) == 1:
             print(f"try {t.n}:")
+            as_recorded = ", as recorded"
             for i, s in enumerate(steps, 1):
-                note = (", no recorded outcome" if s.want is None else
-                        ", as recorded" if s.same else _recorded(s))
+                note = ", no recorded outcome" if s.want is None else as_recorded if s.same else _recorded(s)
                 print(f"  {i}. {call_text(s.call)} -> {s.got.code}{note}")
+                if not s.same:
+                    as_recorded = ", the same answer"  # the records after it were not compared
             if len(t.outcomes) > len(t.calls):
                 print(f"  {len(t.outcomes) - len(t.calls)} recorded outcomes have no call")
         elif ok:
@@ -339,6 +340,10 @@ def cmd_replay(args) -> int:
             s = steps[first]
             print(f"try {t.n}: differs at call {first + 1}, {call_text(s.call)} -> {s.got.code}"
                   f"{_recorded(s)}")
+    if again.known.moving:
+        print(_moving_note(again.known.moving))
+    if again.stopped:
+        raise AdapterError(again.stopped)
     if bad:
         print(f"{bad} of {len(chosen)} tries differ from what was recorded.")
         return 1
@@ -500,46 +505,115 @@ def cmd_what_if(args) -> int:
 
 def _slow_note(slow: list[int]) -> str:
     """The tries that matched only when made slowly: no changed rule, but a
-    version that began to refuse fast calls would show only here."""
+    version that began to refuse fast calls would show only here. The line
+    never starts with "Try", as progress does, which an agent doesn't get."""
     shown = ", ".join(str(n) for n in slow)
     which = (f"{len(slow)} tries match only with a pause before each call (tries {shown})" if len(slow) > 1
-             else f"Try {shown} matches only with a pause before each call")
-    return f"{which}: the service may refuse calls that come too fast."
+             else f"1 try matches only with a pause before each call (try {shown})")
+    return f"{which}: the service may refuse fast calls, or finish its work a moment later."
+
+
+def _listed(words: list[str], last: str) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} {last} {words[-1]}"
+
+
+def _moving_note(moving) -> str:
+    """What was left out of the comparison. A call that no longer sets such a
+    field right, or that began to write another value each time, shows only
+    here."""
+    fields: dict[str, list[str]] = {}
+    for typ, name, value in sorted(moving, key=str):
+        fields.setdefault(f"{typ}.{name}", []).append(_value(value))
+    shown = [name for name, values in fields.items() if values == [ANY]]
+    shown += [f"whether {name} is {_listed(values, 'or')}" for name, values in fields.items() if values != [ANY]]
+    are, them = ("They are", "them") if len(shown) > 1 else ("It is", "it")
+    return f"Not compared: {_listed(shown, 'and')}. {are} different each time, so a real change in {them} doesn't show."
+
+
+def _start_note(start: list[RecordChange]) -> str:
+    """Some of what differs may come from this."""
+    def one(ch: RecordChange) -> str:
+        if ch.field is not None:
+            return f"{ch.type}#{ch.id}.{ch.field} was {_value(ch.was)}, now {_value(ch.now)}"
+        return f"{ch.type}#{ch.id} is {'new' if ch.now == 'there' else ch.now}"
+    more = f"; and {len(start) - 3} more" if len(start) > 3 else ""
+    return f"The service doesn't start as recorded: {'; '.join(one(ch) for ch in start[:3])}{more}."
+
+
+def _headline(r, total: int) -> str:
+    """How many of the recorded tries were compared, and how many match."""
+    shown, bad = ", ".join(str(n) for n in r.mismatched), len(r.mismatched)
+    if r.same:
+        return f"All {total} recorded tries match: the rules stand."
+    if r.stopped is None:
+        return f"{bad} of {total} recorded tries no longer match (tries {shown})."
+    if not r.compared:
+        return f"No recorded try was compared: {r.stopped}."
+    return (f"The service stopped answering after {r.compared} of {total} recorded tries: {r.stopped}. "
+            f"No rules compared.\n" + (f"{bad} tries no longer match (tries {shown})." if bad > 1 else
+                                       f"1 try no longer matches (try {shown})." if bad else
+                                       "The tries compared until then match."))
+
+
+def _notes(r) -> list[str]:
+    notes = [_slow_note(r.slow)] if r.slow else []
+    if r.moving:
+        notes.append(_moving_note(r.moving))
+    if r.start and r.mismatched:
+        notes.append(_start_note(r.start))
+    if r.stopped is None and any(ch.unreadable for _, ch, _ in r.records):
+        notes.append("No rules compared: a record can't be read any more, so they can't be learned again.")
+    return notes
+
+
+def _same_rules(r) -> str:
+    said = "the relearned rules do the same as the committed ones; only what was recorded differs."
+    return f"Apart from what was not compared, {said}" if r.moving else said[0].upper() + said[1:]
+
+
+def _way_out(r) -> list[str]:
+    """What to do about a day that is one later each day, a choice made by
+    chance, or a job that takes another time here. No comparison can tell
+    these from a change."""
+    if r.learned is None or r.learned.stopped or all(ch.field in (None, "id") for _, ch, _ in r.records):
+        return []
+    return ["If time, chance or a background job changes a field listed here, take it out of schema.flint "
+            "and run flint learn again."]
+
+
+def _unshown_note(r) -> str:
+    return (("More that differs: " if r.changed or r.records else "See how: ")
+            + ", ".join(f"flint replay {n}" for n in r.unshown))
 
 
 def diff_markdown(r, total: int) -> str:
     """The diff as Markdown, for a CI job's summary page (GitHub's step summary)."""
-    out = ["## flint diff", ""]
-    if r.same:
-        out.append(f"All {total} recorded tries match: the rules stand.")
-        if r.slow:
-            out += ["", _slow_note(r.slow)]
-        return "\n".join(out) + "\n\n"
-    shown = ", ".join(str(n) for n in r.mismatched)
-    out.append(f"{len(r.mismatched)} of {total} recorded tries no longer match (tries {shown}).")
-    out.append("")
-    if r.slow:
-        out += [_slow_note(r.slow), ""]
-    records = ["### Changed records", ""] if r.records else []
-    records += [f"- `{name}`: `{_was_now(ch).replace(' was', '` was', 1)} (`flint replay {n}`)"
-                for name, ch, n in r.records]
+    out = ["## flint diff", "", *_headline(r, total).replace("\n", "\n\n").splitlines(), ""]
+    for note in _notes(r):
+        out += [note, ""]
     if r.learned is not None and r.learned.stopped:
         out += [f"The service stopped answering during relearning: {r.learned.stopped}. "
-                f"No rules were compared.", "", *records]
-        return "\n".join(out) + "\n\n"
-    if not r.changed:
-        out.append("The relearned rules do the same as the committed ones; only what was "
-                   "recorded differs.")
+                f"No rules were compared.", ""]
+    elif r.learned is not None and not r.changed:
+        out += [_same_rules(r), ""]
     for name, a, b, n in r.changed:
         out += [f"### {name}", "", "```", f"was  {a}", f"now  {b}", "```"]
         if n:
             out.append(f"Shown by try {n}. Rerun it with `flint replay {n}`.")
         out.append("")
-    if records:
-        out += [*records, ""]
-    out.append("If the change is intended, run `flint diff --accept` and commit the rewritten "
-               f"`{RULES_NAME}` and `{EVIDENCE_NAME}` with it.")
-    return "\n".join(out) + "\n\n"
+    if r.records:
+        out += ["### Changed records", ""]
+        out += [f"- `{name}`: `{_was_now(ch).replace(' was', '` was', 1)} (`flint replay {n}`)"
+                for name, ch, n in r.records]
+        out.append("")
+    for note in _way_out(r):
+        out += [note, ""]
+    if r.unshown:
+        out += [re.sub(r"flint replay \d+", r"`\g<0>`", _unshown_note(r)), ""]
+    if r.learned is not None and not r.learned.stopped:
+        out += ["If the change is intended, run `flint diff --accept` and commit the rewritten "
+                f"`{RULES_NAME}` and `{EVIDENCE_NAME}` with it.", ""]
+    return "\n".join(out) + "\n"
 
 
 def _print_records(records) -> None:
@@ -562,19 +636,18 @@ def cmd_diff(args) -> int:
     if summary is not None:
         with summary.open("a") as f:
             f.write(diff_markdown(r, len(tries)))
+    print(_headline(r, len(tries)))
+    for note in _notes(r):
+        print(note)
     if r.same:
-        print(f"All {len(tries)} recorded tries match: the rules stand.")
-        if r.slow:
-            print(_slow_note(r.slow))
         return 0
-    shown = ", ".join(str(n) for n in r.mismatched)
-    print(f"{len(r.mismatched)} of {len(tries)} recorded tries no longer match (tries {shown}).")
-    if r.slow:
-        print(_slow_note(r.slow))
     if r.learned is not None and r.learned.stopped:
         print(f"The service stopped answering during relearning: {r.learned.stopped}; "
               f"no rules compared.")
+    if r.stopped or r.learned is not None and r.learned.stopped:
         _print_records(r.records)
+        if r.unshown:
+            print(_unshown_note(r))
         if args.accept:
             print(f"{RULES_NAME} was not rewritten.")
         return 2
@@ -586,15 +659,22 @@ def cmd_diff(args) -> int:
             print(f"    now  {b}")
             if n:
                 print(f"    shown by try {n}. Rerun: flint replay {n}")
-    else:
-        print("The relearned rules do the same as the committed ones; only what was "
-              "recorded differs.")
+    elif r.learned is not None:
+        print(_same_rules(r))
     _print_records(r.records)
+    for note in _way_out(r):
+        print(note)
+    if r.unshown:
+        print(_unshown_note(r))
+    if args.accept and r.learned is None:  # what can't be read can't be learned again
+        print(f"{RULES_NAME} was not rewritten.")
+        return 1
     if args.accept:
         print("\nRelearning every call to rewrite the rules file...")
         return _learn_and_write(config, schema, expects, adapter, seed, args.max_calls, False,
                                 write_if_stopped=False)
-    print("Run flint diff --accept to take the new rules.")
+    if r.learned is not None:
+        print(f"Run flint diff --accept to {'take the new rules' if r.changed else 'record what the service does now'}.")
     return 1
 
 

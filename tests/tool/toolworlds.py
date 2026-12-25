@@ -2,6 +2,11 @@
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
+
+from flint.records.mind import _Mind
+from flint.records.schema import Call
+from flint.tool.rulesfile import read_evidence, write_evidence
 
 ROOT = Path(__file__).parents[1]
 SHOP = (ROOT / "records" / "fixtures" / "shop.flint").read_text()
@@ -28,3 +33,19 @@ def _load(name: str, path: Path):
 
 
 tinyshop = _load("tool_tinyshop", ROOT / "adapters" / "fixtures" / "tinyshop.py")
+
+
+def call(name, user=1, **args):
+    return Call(name, tuple(args.items()), user)
+
+
+def made(service, tmp_path, *tries):
+    """Make these tries and keep what learning reads and keeps of them."""
+    mind = _Mind(service, service.schema, (), 0, 10_000, lambda s: None, None, None, None)
+    mind.read_start()
+    for calls in tries:
+        mind.run_try(calls, whole=True)
+    result = SimpleNamespace(start=mind.start, tests=[], tries=mind.tries, surprises=[],
+                             transitions=mind.transitions, cut=mind.cut)
+    write_evidence(result, tmp_path / "e.jsonl", service.schema)
+    return read_evidence(tmp_path / "e.jsonl")

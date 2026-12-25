@@ -6,16 +6,17 @@ Otherwise Flint relearns the calls of the tries that no longer match (the
 other calls keep their committed rules) and compares old and new rules by
 what they do: each call, with every choice of arguments, on small variations
 of a state that has a record of every type. Rules worded differently but
-doing the same thing are not a change. When the service stops answering
-during relearning, no rules are compared. Only a call that itself answered
-differently, or left other records, in some try can be a changed rule; the try
-shown is one where it did. Records left different are also listed as seen,
-whatever the relearning makes of them.
+doing the same thing are not a change. When the service stops answering, or a
+record can't be read any more, no rules are compared. Only a call that itself
+answered differently, or left other records, in some try can be a changed
+rule; the try shown is one where it did. Records left different are also
+listed as seen, whatever the relearning makes of them.
 """
 
 from __future__ import annotations
 
 import itertools
+from collections.abc import Set
 from dataclasses import dataclass, field
 
 from flint.adapters.base import Adapter
@@ -26,7 +27,7 @@ from flint.records.lang import format_case
 from flint.records.mind import LearnResult, learn
 from flint.records.rules import World
 from flint.records.schema import Schema, State, Value
-from flint.tool.replay import RecordChange, Replays, matches
+from flint.tool.replay import ANY, RecordChange, Replays, matches
 
 MAX_STATES = 2_000  # states compared on
 MAX_CALLS_PER_STATE = 200  # argument choices per call and state
@@ -42,6 +43,11 @@ class DiffResult:
     # (call, what it leaves different, first try that shows it), each field once a call
     records: list[tuple[str, RecordChange, int]] = field(default_factory=list)
     slow: list[int] = field(default_factory=list)  # tries that matched only with a pause before each call
+    moving: list[tuple[str, str, Value]] = field(default_factory=list)  # (type, field, value) not compared
+    start: list[RecordChange] = field(default_factory=list)  # what the service starts with that isn't as recorded
+    unshown: list[int] = field(default_factory=list)  # tries that show what `changed` and `records` don't
+    compared: int = 0  # tries replayed
+    stopped: str | None = None  # why the service could not replay the others
 
 
 def _default(kind: str, words: tuple[str, ...]) -> Value:
@@ -76,11 +82,21 @@ def compare_domain(schema: Schema, worlds: list[World], start: State) -> Domain:
     return Domain(ints, sorted(set().union(*(d.users for d in doms))))
 
 
+def _without(state: State, moving: Set[tuple[str, str, Value]]) -> State:
+    """The state with ANY for each value that is left out."""
+    if not moving:
+        return state
+    return {typ: {rid: {k: ANY if {(typ, k, ANY), (typ, k, v)} & moving else v for k, v in rec.items()}
+                  for rid, rec in recs.items()} for typ, recs in state.items()}
+
+
 def changed_cases(old: World, new: World, states: list[State], names: set[str],
-                  dom: Domain | None = None) -> list[tuple[str, str, str]]:
+                  dom: Domain | None = None,
+                  moving: Set[tuple[str, str, Value]] = frozenset()) -> list[tuple[str, str, str]]:
     """(call, old case, new case) for each pair of cases that decide some call
     differently in the two worlds, on `states`, for the calls in `names`; in
-    schema order, each pair once."""
+    schema order, each pair once. Which of the values in `moving` a case
+    writes, as (type, field, value), makes no difference."""
     schema = old.schema
     dom = dom or compare_domain(schema, [old, new], states[0] if states else {})
     out: list[tuple[str, str, str]] = []
@@ -95,7 +111,7 @@ def changed_cases(old: World, new: World, states: list[State], names: set[str],
                 call = _make(sig, bind)
                 oa, sa, ca = step(old, state, call)
                 ob, sb, cb = step(new, state, call)
-                if (oa.code, sa) != (ob.code, sb) and (ca, cb) not in pairs:
+                if (oa.code, _without(sa, moving)) != (ob.code, _without(sb, moving)) and (ca, cb) not in pairs:
                     pairs.append((ca, cb))
         for ca, cb in pairs:
             text_a = format_case(a_rules.cases[ca]) if ca >= 0 else "(no case)"
@@ -112,9 +128,9 @@ def diff(adapter: Adapter, committed: World, tries, schema: Schema, seed: int = 
     mismatched = []
     differs: dict[str, int] = {}  # call -> the first try whose differing step is that call
     records: dict[tuple, tuple[str, RecordChange, int]] = {}
-    again = Replays(adapter)
-    for t in tries:
-        steps = again(t)
+    tries = list(tries)
+    again = Replays(adapter, tries)
+    for t, steps in again.all(tries):
         if not matches(t, steps):
             mismatched.append(t)
             for s in steps:
@@ -122,23 +138,30 @@ def diff(adapter: Adapter, committed: World, tries, schema: Schema, seed: int = 
                     differs.setdefault(s.call.name, t.n)
                 for ch in s.records:
                     records.setdefault((s.call.name, ch.type, ch.field), (s.call.name, ch, t.n))
-    if not mismatched:
-        return DiffResult(True, [], committed, [], slow=again.slow)
+
+    def found(changed=(), world=committed, learned=None) -> DiffResult:
+        shown = {name for name, *_ in (*changed, *records.values())}
+        unshown = sorted({n for name, n in differs.items() if name not in shown})
+        return DiffResult(not mismatched and again.stopped is None, list(changed), world,
+                          [t.n for t in mismatched], learned, list(records.values()), again.slow,
+                          sorted(again.known.moving, key=str), again.known.start_changes(), unshown,
+                          again.made, again.stopped)
+
+    if not mismatched or again.stopped or any(ch.unreadable for _, ch, _ in records.values()):
+        return found()
     names = frozenset(c.name for t in mismatched for c in t.calls)
     result = learn(adapter, schema, expects=committed.expects, seed=seed, max_calls=max_calls,
                    only=names, keep=committed)
     if result.stopped:  # a half-learned world says nothing about what changed
-        return DiffResult(False, [], committed, [t.n for t in mismatched], result,
-                          list(records.values()), again.slow)
+        return found(learned=result)
     states = compare_states(schema, result.start)
     dom = compare_domain(schema, [committed, result.world], result.start)
     # a call counts as changed only if one of its own calls answered differently
     # and the relearned rules behave differently; the others were relearned only
     # because they share a try, so they keep their committed rules
-    found = changed_cases(committed, result.world, states, set(differs), dom)
-    changed = [(name, a, b, differs[name]) for name, a, b in found]
+    cases = changed_cases(committed, result.world, states, set(differs), dom, again.known.moving)
+    changed = [(name, a, b, differs[name]) for name, a, b in cases]
     keep = {name for name, _, _, _ in changed}
     new_world = World(schema, tuple(result.world.rules(r.sig.name) if r.sig.name in keep else r
                                     for r in committed.calls), committed.expects)
-    return DiffResult(False, changed, new_world, [t.n for t in mismatched], result,
-                      list(records.values()), again.slow)
+    return found(changed, new_world, result)

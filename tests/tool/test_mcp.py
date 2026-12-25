@@ -8,6 +8,7 @@ import sys
 import threading
 from pathlib import Path
 
+from flint.tool.commands import _slow_note
 from flint.tool.mcp import TOOLS, call_tool, handle, serve
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -148,6 +149,14 @@ def test_learn_passes_private_and_local_on(monkeypatch):
     call_tool("learn", {"target": "http://localhost:1", "private": False, "local": False, "fresh": False})
     assert seen[0][-2:] == ["--private", "--local"] and "--fresh" not in seen[0]
     assert not {"--private", "--local", "--fresh"} & set(seen[1])
+
+
+def test_diff_tells_an_agent_which_try_matches_only_slowly(monkeypatch):
+    """Lines that start with a try's number are progress, and dropped. This one is a finding."""
+    for slow in ([130], [130, 141]):
+        out = f"All 302 recorded tries match: the rules stand.\n{_slow_note(slow)}\n"
+        monkeypatch.setattr("flint.tool.mcp._run", lambda argv: (0, out))
+        assert call_tool("diff", {}) == (False, out.strip())
 
 
 def test_an_unknown_tool_is_a_protocol_error():

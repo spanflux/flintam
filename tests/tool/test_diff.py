@@ -5,6 +5,7 @@ from flint.records.lang import parse
 from flint.records.mind import learn
 from flint.records.rules import World
 from flint.tool.diff import diff
+from flint.tool.replay import ANY
 
 from toolworlds import SHOP, START, WIDENED
 
@@ -48,6 +49,29 @@ def test_diff_compares_behaviour_not_text():
     assert [name for name, _, _ in widened] == ["cancel"]
 
 
+def test_a_rule_that_differs_only_in_a_number_that_was_left_out_has_not_changed():
+    """Relearned from a system that writes the time, a rule holds another time."""
+    from flint.tool.diff import changed_cases, compare_states
+    paid = "-> 200, o.status = paid"
+    assert SHOP.count(paid) == 1
+    then, now = (parse(SHOP.replace(paid, f"{paid}, o.product.price = {time}")) for time in (1001, 1207))
+    states = compare_states(then.schema, START)
+    assert [name for name, _, _ in changed_cases(then, now, states, {"pay"})] == ["pay"]
+    assert changed_cases(then, now, states, {"pay"}, moving={("product", "price", ANY)}) == []
+
+
+def test_a_rule_that_differs_in_a_word_that_was_left_out_has_not_changed():
+    """A job moves a paid order on to shipped. A rule learned after it holds the other word."""
+    from flint.tool.diff import changed_cases, compare_states
+    paid = "-> 200, o.status = paid"
+    then, now, other = (parse(SHOP.replace(paid, f"-> 200, o.status = {word}"))
+                        for word in ("paid", "shipped", "refunded"))
+    states = compare_states(then.schema, START)
+    moving = {("order", "status", "paid"), ("order", "status", "shipped")}
+    assert changed_cases(then, now, states, {"pay"}, moving=moving) == []
+    assert [name for name, _, _ in changed_cases(then, other, states, {"pay"}, moving=moving)] == ["pay"]
+
+
 def test_diff_with_rules_from_another_seed(learned):
     """Rules and evidence from different seeds: diff compares, never crashes."""
     world, result = learned
@@ -89,6 +113,45 @@ def test_diff_reports_only_calls_whose_step_differs(monkeypatch):
     assert [(name, n) for name, _, _, n in r.changed] == [("cancel", 2)]
     assert r.new_world.rules("create_order") == committed.rules("create_order")
     assert r.new_world.rules("cancel") == widened.rules("cancel")
+
+
+def test_diff_shows_the_changed_case_and_not_the_one_with_another_time_in_it(monkeypatch):
+    """`pay` writes the time, so its rule holds another one each time it is
+    learned. What changed is the refusal next to it."""
+    import types
+
+    import flint.tool.diff as diffing
+    from flint.records.memory import Read
+    from flint.records.schema import Call, Outcome
+    from flint.tool.rulesfile import Try
+
+    paid, refused = "-> 200, o.status = paid", "case o.status != unpaid -> 409"
+    assert SHOP.count(paid) == SHOP.count(refused) == 1
+    committed = parse(SHOP.replace(paid, f"{paid}, o.product.price = 1001"))
+    relearned = parse(SHOP.replace(paid, f"{paid}, o.product.price = 1207").replace(refused, refused[:-3] + "400"))
+
+    class Clock(MemoryAdapter):
+        time = 1100
+
+        def call(self, c):
+            out = super().call(c)
+            if c.name == "pay" and out.code == 200:
+                self.time += 1
+                self.state["product"][1]["price"] = self.time
+            return out
+
+    pay = Call("pay", (("o", 1),), caller=1)
+    nothing = Read({}, frozenset(), False)
+    product = Read({"product": {1: {"stock": 2, "price": 1001}}}, frozenset({("product", 1)}), False)
+    t = Try(1, [Call("create_order", (("p", 1), ("qty", 1), ("coupon", False)), caller=1), pay, pay],
+            [Outcome(201, created=("order", 1)), Outcome(200), Outcome(409)],
+            reads=(nothing, product, nothing), start=START)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setattr(diffing, "learn", lambda *a, **k: types.SimpleNamespace(
+        world=relearned, start=START, stopped=None))
+    r = diff(Clock(relearned, START), committed, [t], committed.schema)
+    assert r.moving == [("product", "price", ANY)]
+    assert r.changed == [("pay", "case o.status != unpaid -> 409", "case o.status != unpaid -> 400", 1)]
 
 
 class FailingAfter(MemoryAdapter):

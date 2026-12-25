@@ -1,17 +1,24 @@
 import io
+import itertools
 import json
 import re
 import shutil
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from flint.cli import main
 from flint.records.lang import parse, strip_cases
+from flint.tool.commands import diff_markdown
+from flint.tool.diff import DiffResult
+from flint.tool.replay import ANY, RecordChange
 from flint.tool.rulesfile import read_evidence, read_rules
 
 from toolworlds import TINY
 
+WAY_OUT = ("If time, chance or a background job changes a field listed here, take it out of schema.flint "
+           "and run flint learn again.")
 WORDS = re.compile(r"verify|audit|trust|confidence|provenance", re.I)
 WIDENED_CANCEL = ("case o.status in {paid, unpaid} ->", "case o.status in {paid, unpaid, shipped} ->")
 
@@ -368,6 +375,90 @@ def test_cli_diff_when_the_service_stops_during_relearning(learned_service, monk
         assert (folder / "behaviour.flint").read_text() == before
 
 
+def test_cli_diff_tells_what_it_found_when_the_service_stops_in_between(learned_service, monkeypatch, capsys):
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    running.shop.world = cancel_keeps_the_stock()
+    replay_requests = requests_of_a_replay(running, capsys)
+    running.shop.fail_after = len(running.shop.requests) + replay_requests - 5
+    summary = folder / "summary.md"
+    before = (folder / "behaviour.flint").read_text()
+    assert main(["diff", "--accept", "--summary", str(summary)]) == 2
+    out = capsys.readouterr().out
+    tries = len(read_evidence(folder / "behaviour.evidence.jsonl"))
+    said = re.search(rf"The service stopped answering after (\d+) of {tries} recorded tries: .*500.*No rules compared\.", out)
+    assert said and 0 < int(said[1]) < tries
+    assert re.search(r"\d+ tries no longer match \(tries \d+", out)
+    assert re.search(r"Changed records:\n  cancel\n    product\.stock was \d+, now \d+\n", out)
+    assert "Changed rules" not in out and "the rules stand" not in out
+    assert "behaviour.flint was not rewritten." in out and (folder / "behaviour.flint").read_text() == before
+    text = summary.read_text()
+    assert said[0] in text and re.search(r"`product\.stock` was \d+, now \d+", text)
+
+
+def test_cli_replay_shows_the_tries_made_before_the_service_stopped(learned_service, monkeypatch, capsys):
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    running.shop.fail_after = len(running.shop.requests) + requests_of_a_replay(running, capsys) + 40
+    assert main(["replay", "--all"]) == 2
+    said = capsys.readouterr()
+    assert "try 1: matches\n" in said.out and "all tries match" not in said.out
+    assert "500" in said.err
+
+
+def test_cli_diff_says_which_record_can_no_longer_be_read(learned_service, monkeypatch, capsys):
+    """That is a change, and the other tries are still made. The rules can't be
+    learned again from records that can't be read."""
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    dispatch = running.shop.dispatch
+
+    def crashing(method, path, headers, raw):
+        code, body = dispatch(method, path, headers, raw)
+        if isinstance(body, dict) and body.get("status") == "cancelled":
+            return 500, {"error": "oops"}
+        return code, body
+
+    running.shop.dispatch = crashing
+    summary = folder / "summary.md"
+    assert main(["diff", "--summary", str(summary)]) == 1
+    out = capsys.readouterr().out
+    assert re.search(r"Changed records:\n  cancel\n    order was there, now unreadable \(500\)\n", out)
+    said = "No rules compared: a record can't be read any more, so they can't be learned again."
+    assert said in out and "do the same" not in out and "schema.flint" not in out
+    assert said in summary.read_text() and "`order` was there, now unreadable (500)" in summary.read_text()
+
+    before = (folder / "behaviour.flint").read_text()
+    assert main(["diff", "--accept"]) == 1
+    assert capsys.readouterr().out.endswith("\nbehaviour.flint was not rewritten.\n")
+    assert (folder / "behaviour.flint").read_text() == before
+
+    replay_requests = requests_of_a_replay(running, capsys)
+    running.shop.fail_after = len(running.shop.requests) + replay_requests - 5
+    assert main(["diff"]) == 2  # and then the service stops too
+    out = capsys.readouterr().out
+    assert "order was there, now unreadable (500)" in out and "The service stopped answering after" in out
+    assert out.count("No rules compared") == 1
+
+
+def test_cli_diff_says_where_to_look_when_it_has_nothing_to_show(learned_service, monkeypatch, capsys):
+    """One recorded answer was another one, and the rules are the same."""
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    evidence = folder / "behaviour.evidence.jsonl"
+    text = evidence.read_text()
+    assert '"code":409' in text
+    evidence.write_text(text.replace('"code":409', '"code":410', 1))
+    summary = folder / "summary.md"
+    assert main(["diff", "--summary", str(summary)]) == 1
+    out = capsys.readouterr().out
+    n = re.search(r"no longer match \(tries (\d+)\)", out)[1]
+    assert "The relearned rules do the same as the committed ones; only what was recorded differs.\n" \
+           f"See how: flint replay {n}\n" \
+           "Run flint diff --accept to record what the service does now.\n" in out
+    assert f"See how: `flint replay {n}`" in summary.read_text()
+
+
 def test_cli_diff_accept_writes_nothing_when_its_relearn_stops(learned_service, monkeypatch, capsys):
     import flint.tool.commands as commands
     running, folder, _ = learned_service
@@ -526,12 +617,128 @@ def test_cli_diff_and_replay_say_which_tries_match_only_slowly(learned_service, 
     out = capsys.readouterr().out
     assert "the rules stand" in out and not WORDS.search(out)
     note = re.search(r"\d+ tries match only with a pause before each call \(tries (\d+), [\d, ]+\): "
-                     r"the service may refuse calls that come too fast\.", out)
+                     r"the service may refuse fast calls, or finish its work a moment later\.", out)
     assert note and note[0] in summary.read_text()
     assert main(["replay", note[1]]) == 0
     assert "the try matches, with a pause before each call\n" in capsys.readouterr().out
     assert main(["replay", "--all"]) == 0
     assert f"try {note[1]}: matches, with a pause before each call\n" in capsys.readouterr().out
+
+
+def test_cli_diff_and_replay_say_which_number_they_left_out(learned_service, monkeypatch, capsys):
+    """One that changes by itself says nothing about the rules, but it doesn't go unseen."""
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    monkeypatch.setattr("flint.tool.replay.PAUSE", 0)
+    dispatch, prices = running.shop.dispatch, itertools.count(1000)
+
+    def ticking(method, path, headers, raw):
+        code, body = dispatch(method, path, headers, raw)
+        if isinstance(body, dict) and "price" in body:
+            body = body | {"price": next(prices)}
+        return code, body
+
+    running.shop.dispatch = ticking
+    summary = folder / "summary.md"
+    assert main(["diff", "--summary", str(summary)]) == 0
+    out = capsys.readouterr().out
+    assert "the rules stand" in out and not WORDS.search(out)
+    note = "Not compared: product.price. It is different each time, so a real change in it doesn't show.\n"
+    assert note in out and note in summary.read_text()
+    assert main(["replay", "--all"]) == 0
+    out = capsys.readouterr().out
+    assert note in out and "all tries match\n" in out
+
+
+def test_cli_replay_of_one_try_leaves_out_what_diff_leaves_out(learned_service, monkeypatch, capsys):
+    """The try alone recorded an empty stock: only the others show that the
+    number is no sign of a call that begins to write one."""
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    dispatch, made = running.shop.dispatch, itertools.count(1000)
+    last = next(made)
+
+    def counting(method, path, headers, raw):
+        nonlocal last
+        code, body = dispatch(method, path, headers, raw)
+        if method != "GET":
+            last = next(made)
+        elif isinstance(body, dict) and "stock" in body:
+            body = {**body, "stock": last}
+        return code, body
+
+    running.shop.dispatch = counting
+    empty = next(t.n for t in read_evidence(folder / "behaviour.evidence.jsonl")
+                 if {rec["stock"] for r in t.reads for rec in r.after.get("product", {}).values()} == {0})
+    assert main(["replay", str(empty)]) == 0
+    assert "Not compared: product.stock. It is different each time" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change, said", [
+    (RecordChange("product", 1, "price", 10, 12), True),
+    (RecordChange("order", 1, "status", "paid", "shipped"), True),
+    (RecordChange("order", 1, "product", 1, 2), True),
+    (RecordChange("order", 1, "id", 1, 2), False),
+    (RecordChange("order", 1, None, "there", "gone"), False),
+])
+def test_the_way_out_is_told_when_a_field_changed(change, said):
+    world = parse((TINY / "true.flint").read_text())
+    r = DiffResult(False, [], world, [1], SimpleNamespace(stopped=None), [("pay", change, 1)], compared=9)
+    assert (WAY_OUT in diff_markdown(r, 9)) is said
+    r.learned.stopped = "no answer"
+    assert WAY_OUT not in diff_markdown(r, 9)
+
+
+def test_the_rules_are_not_said_to_do_the_same_in_what_was_left_out():
+    world = parse((TINY / "true.flint").read_text())
+    r = DiffResult(False, [], world, [1], SimpleNamespace(stopped=None), moving=[("product", "price", ANY)], compared=9)
+    assert "Apart from what was not compared, the relearned rules do the same as the committed ones; " \
+           "only what was recorded differs." in diff_markdown(r, 9)
+
+
+def test_the_note_on_a_state_names_only_the_words_left_out():
+    """What else a call makes of it still counts."""
+    from flint.tool.commands import _moving_note
+    from flint.tool.replay import ANY
+    sent = {("message", "status", "queued"), ("message", "status", "sent")}
+    assert _moving_note(sent) == ("Not compared: whether message.status is queued or sent. "
+                                  "It is different each time, so a real change in it doesn't show.")
+    assert _moving_note(sent | {("hold", "stamp", ANY), ("ad", "views", ANY)}) == (
+        "Not compared: ad.views, hold.stamp and whether message.status is queued or sent. "
+        "They are different each time, so a real change in them doesn't show.")
+
+
+def test_cli_diff_says_that_the_service_starts_differently(learned_service, monkeypatch, capsys):
+    """Some of what differs may come from that. When nothing differs, it doesn't matter."""
+    from toolworlds import tinyshop
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    start = {**tinyshop.START, "user": {**tinyshop.START["user"], 9: {"role": "staff"}},
+             "product": {1: {"stock": 3, "price": 12}}}
+    monkeypatch.setattr(tinyshop, "START", start)
+    summary = folder / "summary.md"
+    assert main(["diff", "--summary", str(summary)]) == 1
+    note = "The service doesn't start as recorded: product#1.price was 10, now 12; product#2 is gone; user#9 is new.\n"
+    assert note in capsys.readouterr().out and note in summary.read_text()
+    del start["user"][9]
+    start["product"] = {1: {"stock": 3, "price": 12}, 2: {"stock": 0, "price": 5}}
+    assert main(["diff"]) == 0
+    assert "start as recorded" not in capsys.readouterr().out
+
+
+def test_cli_replay_compares_only_the_answers_after_the_first_difference(learned_service, monkeypatch, capsys):
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    running.shop.world = cancel_keeps_the_stock()
+    main(["replay", "--all"])
+    lengths = {t.n: len(t.calls) for t in read_evidence(folder / "behaviour.evidence.jsonl")}
+    found = re.findall(r"^try (\d+): differs at call (\d+)", capsys.readouterr().out, re.M)
+    n, call = next((int(n), int(call)) for n, call in found if lengths[int(n)] > int(call))
+    assert main(["replay", str(n)]) == 1
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if re.match(r"  \d+\. ", ln)]
+    assert all(ln.endswith(", as recorded") for ln in lines[:call - 1]) and ", but product#1.stock is" in lines[call - 1]
+    assert lines[call:] and not any("as recorded" in ln for ln in lines[call:])
+    assert any(ln.endswith(", the same answer") for ln in lines[call:])
 
 
 def test_cli_diff_and_replay_show_a_changed_record(learned_service, monkeypatch, capsys):
@@ -545,6 +752,7 @@ def test_cli_diff_and_replay_show_a_changed_record(learned_service, monkeypatch,
     assert re.search(r"Changed records:\n  cancel\n    product\.stock was \d+, now \d+\n"
                      r"    shown by try \d+\. Rerun: flint replay \d+", out)
     assert not WORDS.search(out)
+    assert f"\n{WAY_OUT}\n" in out and f"\n{WAY_OUT}\n" in summary.read_text()
     assert re.search(r"`product\.stock` was \d+, now \d+", summary.read_text())
     n = re.search(r"Changed records:.*?flint replay (\d+)", out, re.S)[1]
     assert main(["replay", n]) == 1
