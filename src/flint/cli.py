@@ -580,6 +580,21 @@ def _tool_parsers(sub) -> None:
                    help="also append the result as Markdown, e.g. $GITHUB_STEP_SUMMARY")
     _service_options(p, config=True)
     p.set_defaults(run=tool.cmd_diff)
+    from flint.records.goal import STEPS, THOUGHTS
+    from flint.tool.goal import cmd_goal
+    p = sub.add_parser("goal", help="say what should be true in a service FlintAM has learned: it thinks "
+                                    "of a way, does it, and learns when it goes differently")
+    p.add_argument("goal", nargs="+", help='what should be true, one text per record, e.g. '
+                                           '"order 3: status = refunded and gift = false"')
+    p.add_argument("--only", metavar="RECORDS",
+                   help='use only these records and those of the goal, e.g. "order 3, product 1"')
+    p.add_argument("--think", action="store_true", help="only think: say the way and do nothing")
+    p.add_argument("--steps", type=int, default=STEPS, help=f"calls it looks ahead (default {STEPS})")
+    p.add_argument("--thoughts", type=int, default=THOUGHTS,
+                   help=f"calls it may imagine each time it thinks (default {THOUGHTS})")
+    p.add_argument("--out", metavar="FILE", help="write every thought and everything it did there, as JSON lines")
+    _service_options(p, config=True)
+    p.set_defaults(run=cmd_goal)
     p = sub.add_parser("mcp", help="serve FlintAM's tools to a coding agent over MCP (stdio)")
     from flint.tool.mcp import cmd_mcp
     p.set_defaults(run=cmd_mcp)

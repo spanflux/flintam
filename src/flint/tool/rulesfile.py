@@ -147,16 +147,29 @@ def write_evidence(result: LearnResult, path: Path, schema: Schema | None = None
     """With `schema`, the file is also Flint's memory of the system: the first
     line gains the schema's fingerprint and each try what was read back after
     each call (see flint.records.memory)."""
-    tests = set(result.tests)
     head: dict = {"start": result.start}
     if schema is not None:
         head["fingerprint"] = fingerprint(schema)
-    lines = [json.dumps(head, separators=(",", ":"), sort_keys=True)]
+    lines = [json.dumps(head, separators=(",", ":"), sort_keys=True)] + _try_lines(result, schema)
+    Path(path).write_text("".join(line + "\n" for line in lines))
+
+
+def append_evidence(result: LearnResult, path: Path, schema: Schema, after: int) -> None:
+    """Add the tries numbered past `after`; every line that is there stays as it is."""
+    old = Path(path).read_text()
+    lines = _try_lines(result, schema, after)
+    Path(path).write_text(old + "\n" * (not old.endswith("\n")) + "".join(line + "\n" for line in lines))
+
+
+def _try_lines(result: LearnResult, schema: Schema | None, after: int = 0) -> list[str]:
+    tests, lines = set(result.tests), []
     broke = {s.try_n: s.call for s in result.surprises if s.kind == "broken" and s.try_n}
     by_try: dict[int, list[dict]] = {}
     for k, t in enumerate(result.transitions):
         by_try.setdefault(t.try_n, []).append(read_json(t, k in result.cut))
     for t in result.tries:
+        if t.n <= after:
+            continue
         line = {
             "try": t.n, "test": t.n in tests,
             "calls": [_call_json(c) for c in t.calls],
@@ -167,7 +180,7 @@ def write_evidence(result: LearnResult, path: Path, schema: Schema | None = None
             if t.n in broke:
                 line["broke"] = broke[t.n]
         lines.append(json.dumps(line, separators=(",", ":")))
-    Path(path).write_text("".join(line + "\n" for line in lines))
+    return lines
 
 
 def read_evidence(path: Path) -> list[Try]:

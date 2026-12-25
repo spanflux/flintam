@@ -1,0 +1,429 @@
+"""Going after a goal in the app itself, and learning when it goes differently."""
+
+import pytest
+
+from flint.adapters.base import AdapterError
+from flint.adapters.memory import MemoryAdapter
+from flint.records.goal import parse_goal, parse_records, pursue
+from flint.records.lang import parse
+from flint.records.memory import read_memory
+from flint.records.mind import _Mind
+from flint.records.schema import Call, Outcome
+from flint.tool.rulesfile import write_evidence
+
+SHOP_TEXT = """
+world shop
+record user
+  role {customer, staff}
+record order
+  status {unpaid, paid, shipped, refunded}
+  gift bool
+
+call pay(order o) as user u
+  case o.status = unpaid -> 200, o.status = paid
+  else -> 409
+call ship(order o) as user u
+  case u.role != staff -> 403
+  case o.status = paid -> 200, o.status = shipped
+  else -> 409
+call unwrap(order o) as user u
+  else -> 200, o.gift = false
+call refund(order o) as user u
+  case o.gift = true -> 409
+  case o.status = shipped -> 200, o.status = refunded
+  else -> 409
+"""
+SHOP = parse(SHOP_TEXT)
+START = {
+    "user": {1: {"role": "customer"}, 2: {"role": "staff"}},
+    "order": {1: {"status": "unpaid", "gift": False}, 2: {"status": "paid", "gift": True}},
+}
+
+
+def call(name, caller=1, **args):
+    return Call(name, tuple(args.items()), caller)
+
+
+# what it went through before: it never tried to refund a gift
+LIVED = [
+    [call("pay", o=1), call("ship", 2, o=1), call("refund", o=1)],
+    [call("ship", 1, o=1)], [call("ship", 2, o=1)], [call("pay", o=2)], [call("refund", o=1)],
+    [call("unwrap", o=2)], [call("pay", o=1), call("ship", 1, o=1)],
+]
+
+
+@pytest.fixture
+def remember(tmp_path):
+    """The memory left by tries made by hand on an app."""
+    def make(app, tries, expects=()):
+        mind = _Mind(app, app.schema, expects, 0, 10_000, lambda s: None, None, None, None)
+        mind.look_share = 0  # nothing but what these calls themselves show
+        mind.read_start()
+        for calls in tries:
+            mind.run_try(list(calls), whole=True)
+        mind.hindsight()
+        write_evidence(mind.result(False), tmp_path / "lived.jsonl", app.schema)
+        return read_memory(tmp_path / "lived.jsonl")
+    return make
+
+
+def go(app, memory, *texts, **kw):
+    return pursue(app, app.schema, parse_goal(texts, app.schema), memory, **kw)
+
+
+def names(calls):
+    return [c.name for c in calls]
+
+
+def test_it_does_what_it_thought_of(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    app = MemoryAdapter(SHOP, START)
+    p = go(app, memory, "order 1: status = shipped")
+    assert (p.answer, names(p.way), p.tries) == ("done", ["pay", "ship"], 1)
+    assert app.state["order"][1]["status"] == "shipped"
+    assert p.learned == ()  # it went as it expected
+
+
+def test_a_goal_that_is_true_already_changes_nothing(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    app = MemoryAdapter(SHOP, START)
+    p = go(app, memory, "order 2: status = paid")
+    assert (p.answer, p.tries) == ("already", 0)
+    assert app.state == START
+
+
+def test_when_it_goes_differently_it_learns_and_finds_another_way(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    app = MemoryAdapter(SHOP, START)
+    p = go(app, memory, "order 2: status = refunded")
+    assert (p.answer, p.tries) == ("done", 2)
+    assert sorted(names(p.way)) == ["refund", "ship", "unwrap"]
+    assert app.state["order"][2]["status"] == "refunded"
+    assert p.learned == ("refund",)
+
+
+def test_its_tries_join_what_it_remembers(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    p = go(MemoryAdapter(SHOP, START), memory, "order 2: status = refunded")
+    assert len(p.result.tries) == len(LIVED) + 2
+    assert names(p.result.tries[len(LIVED)].calls) == ["ship", "refund"]
+    assert [o.code for o in p.result.tries[len(LIVED)].outcomes] == [200, 409]
+
+
+def test_no_way_left_after_what_really_happened(remember):
+    world = parse("""
+world doors
+record user
+  role {member}
+record door
+  open bool
+  rusty bool
+call push(door d) as user u
+  case d.rusty = true -> 409
+  else -> 200, d.open = true
+""")
+    start = {"user": {1: {"role": "member"}}, "door": {1: {"open": False, "rusty": False}, 2: {"open": False, "rusty": True}}}
+    memory = remember(MemoryAdapter(world, start), [[call("push", d=1)]])
+    p = go(MemoryAdapter(world, start), memory, "door 2: open = true")
+    assert (p.answer, p.tries, p.thoughts.steps) == ("none", 1, 3)
+
+
+def test_a_difference_that_doesnt_matter_doesnt_stop_it(remember):
+    class Stamping(MemoryAdapter):
+        """Stamps each order it changes with a number nobody can foresee."""
+
+        def call(self, c):
+            out = super().call(c)
+            if out.code == 200:
+                self.state["order"][dict(c.args)["o"]]["stamp"] = self.calls_made
+            return out
+
+    world = parse("""
+world stamps
+record user
+  role {member}
+record order
+  status {unpaid, paid, shipped}
+  stamp int
+call pay(order o) as user u
+  case o.status = unpaid -> 200, o.status = paid
+  else -> 409
+call ship(order o) as user u
+  case o.status = paid -> 200, o.status = shipped
+  else -> 409
+""")
+    start = {"user": {1: {"role": "member"}}, "order": {1: {"status": "unpaid", "stamp": 0}, 2: {"status": "unpaid", "stamp": 0}}}
+    memory = remember(Stamping(world, start), [[call("pay", o=1), call("ship", o=1)], [call("ship", o=1)]])
+    app = Stamping(world, start)
+    p = go(app, memory, "order 2: status = shipped")
+    assert (p.answer, names(p.way), p.tries) == ("done", ["pay", "ship"], 1)
+    assert app.state["order"][2]["status"] == "shipped"
+
+
+class Jealous(MemoryAdapter):
+    """Paying one order quietly makes the other unpaid again."""
+
+    def call(self, c):
+        out = super().call(c)
+        if c.name == "pay" and out.code == 200:
+            other = 3 - dict(c.args)["o"]
+            self.state["order"] = {**self.state["order"], other: {**self.state["order"][other], "status": "unpaid"}}
+        return out
+
+
+def test_it_is_done_only_when_the_app_itself_says_so(remember):
+    memory = remember(Jealous(SHOP, START), LIVED)
+    p = go(Jealous(SHOP, START), memory, "order 1: status = paid", "order 2: status = paid")
+    # pay order 1, and the same after unwrapping order 2: each went as it expected, and neither got there
+    assert [names(t.calls) for t in p.result.tries[len(LIVED):]] == [["pay"], ["unwrap", "pay"]]
+    assert p.answer == "none"
+
+
+def test_after_six_tries_it_isnt_sure(remember):
+    world = parse("""
+world notes
+record user
+  role {member}
+record order
+  status {unpaid, paid}
+  note int
+call jot(order o, int n) as user u
+  else -> 200, o.note = n
+call pay(order o) as user u
+  case o.status = unpaid -> 200, o.status = paid
+  else -> 409
+""")
+    start = {"user": {1: {"role": "member"}}, "order": {1: {"status": "unpaid", "note": 9}, 2: {"status": "paid", "note": 9}}}
+    lived = [[call("jot", o=1, n=2)], [call("jot", o=2, n=7)], [call("pay", o=1)], [call("pay", o=2)]]
+    memory = remember(Jealous(world, start), lived)
+    p = go(Jealous(world, start), memory, "order 1: status = paid", "order 2: status = paid")
+    assert (p.answer, p.why, p.tries) == ("unsure", "6 tries didn't get there", 6)
+    made = [tuple(t.calls) for t in p.result.tries[len(lived):]]
+    assert len(set(made)) == 6  # never the same way twice
+
+
+class Stuck(MemoryAdapter):
+    """Shipping order 2 never works, and nothing about the order says why."""
+
+    def call(self, c):
+        if c.name == "ship" and dict(c.args)["o"] == 2:
+            self.calls_made += 1
+            return Outcome(409)
+        return super().call(c)
+
+
+PAID = {**START, "order": {1: {"status": "paid", "gift": False}, 2: {"status": "paid", "gift": False}}}
+
+
+def test_a_call_that_fails_for_no_reason_it_can_see_is_tried_once(remember):
+    memory = remember(MemoryAdapter(SHOP, PAID), [[call("ship", 2, o=1)], [call("ship", 1, o=1)], [call("pay", o=1)]])
+    p = go(Stuck(SHOP, PAID), memory, "order 2: status = shipped")
+    assert (p.answer, p.tries) == ("none", 1)
+
+
+def test_no_way_that_begins_like_one_that_went_wrong_is_taken(remember):
+    shop = parse(SHOP_TEXT + """
+call takeback(order o) as user u
+  case o.status = shipped -> 200, o.status = refunded
+  else -> 409
+""")
+    memory = remember(MemoryAdapter(shop, PAID), [
+        [call("ship", 2, o=1), call("refund", 1, o=1)], [call("ship", 2, o=1), call("takeback", 1, o=1)],
+        [call("ship", 1, o=1)], [call("refund", 1, o=1)], [call("takeback", 1, o=1)]])
+    p = go(Stuck(shop, PAID), memory, "order 2: status = refunded", only=parse_records("order 2", shop.schema))
+    # there are two ways to refund it once it is shipped, but it never gets that far
+    assert (p.answer, p.tries) == ("none", 1)
+    assert names(p.result.tries[-1].calls) == ["ship"]
+
+
+def test_a_refused_call_that_did_it_anyway_counts(remember):
+    class Rude(MemoryAdapter):
+        """Says no to paying, and does it."""
+
+        def call(self, c):
+            out = super().call(c)
+            return Outcome(409) if c.name == "pay" else out
+
+    p = go(Rude(SHOP, START), remember(MemoryAdapter(SHOP, START), LIVED), "order 1: status = paid")
+    assert (p.answer, p.tries) == ("done", 1)
+
+
+class Secret(MemoryAdapter):
+    """Paying the order also changes its parcel's label, which nothing says."""
+
+    def call(self, c):
+        out = super().call(c)
+        if c.name == "pay" and out.code == 200:
+            parcel = self.state["parcel"][1]
+            self.state["parcel"] = {1: {**parcel, "label": parcel["label"] + 1}}
+        return out
+
+
+PARCELS = parse("""
+world parcels
+record user
+  role {member}
+record order
+  status {unpaid, paid}
+record parcel
+  state {ready, sent}
+  label int
+call pay(order o) as user u
+  case o.status = unpaid -> 200, o.status = paid
+  else -> 409
+call send(parcel p) as user u
+  case p.state = ready -> 200, p.state = sent
+  else -> 409
+""")
+PACKED = {"user": {1: {"role": "member"}}, "order": {1: {"status": "unpaid"}}, "parcel": {1: {"state": "ready", "label": 5}}}
+
+
+def test_the_app_is_left_with_the_goal_reached(remember):
+    memory = remember(Secret(PARCELS, PACKED), [[call("pay", o=1)], [call("send", p=1)]])
+    app = Secret(PARCELS, PACKED)
+    p = go(app, memory, "order 1: status = paid", "parcel 1: state = sent")
+    assert p.answer == "done"
+    # finding out which call changed the label would have meant starting the app over
+    assert (app.state["order"][1]["status"], app.state["parcel"][1]["state"]) == ("paid", "sent")
+    assert p.result.cut  # and what isn't clear is not learned from
+
+
+def test_only_calls_on_the_records_it_may_use_are_made(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    app = MemoryAdapter(SHOP, START)
+    p = go(app, memory, "order 1: status = shipped", only=parse_records("order 1", SHOP.schema))
+    assert (p.answer, names(p.way)) == ("done", ["pay", "ship"])
+
+
+def test_out_of_calls_is_not_sure(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    # reading the start takes 2 lists and 4 records; then one call more
+    p = go(MemoryAdapter(SHOP, START), memory, "order 1: status = shipped", max_calls=7)
+    assert (p.answer, p.why) == ("unsure", "its 7 calls were used up")
+
+
+def test_too_few_calls_to_read_the_start_is_an_error(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    with pytest.raises(ValueError, match="3 calls are too few to read the app's start"):
+        go(MemoryAdapter(SHOP, START), memory, "order 1: status = shipped", max_calls=3)
+
+
+def test_an_app_that_stops_answering_is_not_sure_and_keeps_what_it_learned(remember):
+    class Falling(MemoryAdapter):
+        """Goes down at the first refund it accepts."""
+
+        def call(self, c):
+            if c.name == "refund" and not self.state["order"][dict(c.args)["o"]]["gift"]:
+                raise AdapterError("no answer")
+            return super().call(c)
+
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    p = go(Falling(SHOP, START), memory, "order 2: status = refunded")
+    assert (p.answer, p.why, p.tries) == ("unsure", "the app stopped answering (no answer)", 2)
+    assert p.learned == ("refund",)  # from the first try
+
+
+def test_stopped_by_hand_it_keeps_what_it_learned(remember):
+    class Impatient(MemoryAdapter):
+        """Somebody presses Ctrl-C as soon as it makes its second try."""
+
+        def call(self, c):
+            if c.name == "unwrap":
+                raise KeyboardInterrupt
+            return super().call(c)
+
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    p = go(Impatient(SHOP, START), memory, "order 2: status = refunded")
+    assert (p.answer, p.why, p.tries, p.learned) == ("unsure", "you stopped it", 2, ("refund",))
+    new = p.result.tries[len(LIVED):]
+    assert names(new[0].calls) == ["ship", "refund"]
+    assert all(len(t.calls) == len(t.outcomes) for t in new)  # no call without its answer
+
+
+def test_stopped_by_hand_during_its_last_look_nothing_unclear_is_learned(remember):
+    class LastLook(Secret):
+        def read(self, ref):
+            if self.state["parcel"][1]["state"] == "sent" and ref[0] == "order":
+                raise KeyboardInterrupt
+            return super().read(ref)
+
+    memory = remember(Secret(PARCELS, PACKED), [[call("pay", o=1)], [call("send", p=1)]])
+    p = go(LastLook(PARCELS, PACKED), memory, "order 1: status = paid", "parcel 1: state = sent")
+    assert (p.answer, p.why, p.tries) == ("unsure", "you stopped it", 1)
+    assert p.result.cut
+
+
+def test_stopped_by_hand_while_it_first_thinks(remember):
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    p = go(MemoryAdapter(SHOP, START), memory, "order 2: status = refunded", note=stop)
+    assert (p.answer, p.why, p.tries, p.learned) == ("unsure", "you stopped it", 0, ())
+
+
+def test_an_app_that_never_answers_is_an_error(remember):
+    class Down(MemoryAdapter):
+        def reset(self):
+            raise AdapterError("connection refused")
+
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    with pytest.raises(AdapterError):
+        go(Down(SHOP, START), memory, "order 1: status = shipped")
+
+
+def test_a_goal_about_a_record_the_app_doesnt_have_is_an_error(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    with pytest.raises(ValueError, match="there is no order 9 at the start; there are 1 and 2"):
+        go(MemoryAdapter(SHOP, START), memory, "order 9: status = paid")
+    with pytest.raises(ValueError, match="there is no order 8 at the start"):
+        go(MemoryAdapter(SHOP, START), memory, "order 1: status = paid", only=parse_records("order 8", SHOP.schema))
+
+
+def test_it_notices_an_app_that_starts_another_way(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    assert go(MemoryAdapter(SHOP, START), memory, "order 1: status = shipped").same_start
+    other = {**START, "order": {**START["order"], 3: {"status": "paid", "gift": False}}}
+    p = go(MemoryAdapter(SHOP, other), memory, "order 3: status = shipped")
+    assert (p.answer, p.same_start) == ("done", False)
+
+
+def test_what_broke_an_expectation_before_is_still_known(remember):
+    world = parse("""
+world cards
+record user
+  role {member}
+record card
+  balance int
+call spend(card c, int n) as user u
+  else -> 200, c.balance -= n
+expect card.balance >= 0
+""")
+    start = {"user": {1: {"role": "member"}}, "card": {1: {"balance": 2}}}
+    app = MemoryAdapter(world, start)
+    mind = _Mind(app, world.schema, world.expects, 0, 1_000, lambda s: None, None, None, None)
+    mind.read_start()
+    mind.run_try([call("spend", c=1, n=3)], watch=world.expects)
+    mind.hindsight()
+    found = [s.text for s in mind.result(False).surprises if s.kind == "broken"]
+    assert found == ["expect card.balance >= 0: spend"]
+    memory = remember(app, [[call("spend", c=1, n=3)]], world.expects)
+    memory = type(memory)(memory.fingerprint, memory.start, tuple(
+        type(e)(e.id, e.try_n, e.calls, e.outcomes, e.reads, "spend") for e in memory.episodes))
+    p = pursue(MemoryAdapter(world, start), world.schema, parse_goal(["card 1: balance = 1"], world.schema), memory, world.expects)
+    assert p.answer == "done"
+    assert [(s.text, s.try_n) for s in p.result.surprises if s.kind == "broken"] == [("expect card.balance >= 0: spend", 1)]
+
+
+def test_it_tells_what_it_thought_and_did(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    told = []
+    p = go(MemoryAdapter(SHOP, START), memory, "order 2: status = refunded", tell=lambda kind, what: told.append((kind, what)))
+    assert [kind for kind, _ in told] == ["start", "thoughts", "try", "thoughts", "try"]
+    assert told[0][1] == START
+    (first, knew), (second, knows) = told[1][1], told[3][1]
+    assert first.answer == "way" and second == p.thoughts
+    assert knew.rules("refund") != knows.rules("refund") and knew.rules("pay") == knows.rules("pay")
+    way, seen, reached = told[2][1]
+    assert (names(way), [t.code for t in seen], reached) == (["ship", "refund"], [200, 409], False)
+    assert told[4][1][2] is True

@@ -341,22 +341,31 @@ class _Mind:
         return after, touched, state, None
 
     def run_try(self, calls: list[Call], watch: tuple[Expect, ...] = (),
-                whole: bool = False) -> tuple[Try, bool]:
+                whole: bool | Callable[[State, list[Call]], bool] = False,
+                reached: Callable[[], bool] | None = None) -> tuple[Try, bool]:
         """Reset, then make the calls, guessing each outcome first. Stops at
         the first surprise. Returns the try and whether every guess held.
         After each call, the expects in `watch` are checked on the records as
         read back; a call that breaks one is a `broken` surprise, and the try
         ends there too. With `whole`, a wrong guess is relearned from and the
-        try goes on: two steps in both orders need both steps."""
+        try goes on: two steps in both orders need both steps. It can also be
+        asked each time, with the state and the calls still to make.
+        `reached` is asked once the calls are made. When it says yes, the
+        system is left as it is: finding out which call made a change means
+        starting it over, so the calls in doubt are left out of learning."""
         first = len(self.transitions)
         try:
             out = self._make_try(calls, watch, whole)
-        except (BudgetSpent, AdapterError):
+            if reached is not None and reached():
+                self.cut |= {first + k for k, _ in self._doubts(first)}
+                return out
+        except (BudgetSpent, AdapterError, KeyboardInterrupt):
             self.cut |= {first + k for k, _ in self._doubts(first)}
             raise
         return (out[0], False) if self._settle(first) else out
 
-    def _make_try(self, calls: list[Call], watch: tuple[Expect, ...], whole: bool) -> tuple[Try, bool]:
+    def _make_try(self, calls: list[Call], watch: tuple[Expect, ...],
+                  whole: bool | Callable[[State, list[Call]], bool]) -> tuple[Try, bool]:
         held = True
         n = len(self.tries) + 1
         self.io.reset()
@@ -425,7 +434,8 @@ class _Mind:
                 raise BudgetSpent("budget spent while reading back")
             if not ok:
                 self.relearn(call.name)
-                if not whole:
+                left = [self._as_made(c, ids) for c in calls[len(tr.calls):]]
+                if not (whole(new_state, left) if callable(whole) else whole):
                     return tr, False
                 held = False
             if broke:
@@ -1052,6 +1062,19 @@ class _Mind:
             self.run_try(calls, watch=self._open(), whole=True)
             self.hindsight()
 
+    def remember_broken(self) -> None:
+        """Take the expects that the start or a remembered try broke as broken,
+        for a run that doesn't check its memory by making those tries again."""
+        world = World(self.schema, self.world.calls, self.expects)
+        by_try = {0: [], **{n: [t for t in self.transitions if t.try_n == n] for n in self.recalled_broke}}
+        for n, ts in by_try.items():
+            for k in range(1 if n else 0, len(ts) + 1):
+                state, calls = left_by(ts[k - 1]) if k else self.start, [t.call for t in ts[:k]]
+                for ex in dict.fromkeys(ex for ex, _ in broken(world, state)):
+                    if ex not in self.broken:
+                        self.broken.add(ex)
+                        self.found.append(self._broke(ex, calls, n, -1))
+
     def unchecked(self) -> tuple[Expect, ...]:
         """The expects that were searched for, but whose records were never
         read after a call: nothing can be said about them."""
@@ -1082,9 +1105,13 @@ class _Mind:
 
     def _found_broken(self, ex: Expect, calls: list[Call], try_n: int, at: int) -> None:
         self.broken.add(ex)
+        self.found.append(self._broke(ex, calls, try_n, at))
+        self.say(f"Broken: {self.found[-1].text}.")
+
+    @staticmethod
+    def _broke(ex: Expect, calls: list[Call], try_n: int, at: int) -> Surprise:
         text = f"expect {format_tests(ex.tests)}: {_names(calls) if calls else 'at the start'}"
-        self.found.append(Surprise("broken", calls[-1].name if calls else START, text, try_n, at, at))
-        self.say(f"Broken: {text}.")
+        return Surprise("broken", calls[-1].name if calls else START, text, try_n, at, at)
 
     # ------------------------------------------------------ two steps, two orders
 
