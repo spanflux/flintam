@@ -159,7 +159,7 @@ With no try number it reruns every try and every invented test.
 
 `flint what-if "<change>"` imagines a change. Give it one case, as in `"cancel: case o.status = shipped -> 200, o.status = cancelled"`, a whole call block, or `--rules FILE` for an edited copy of `behaviour.flint`. It runs the old and the new rules side by side over every recorded try and over every sequence of calls from the start, up to `--depth` calls (4 by default; 3 is much faster; it says so when the search was cut short), and lists what changes: answers that differ, field values that become reachable or unreachable, and `expect` lines that now break or hold, each with the shortest example. It makes no calls to the system.
 
-`flint diff` is for continuous integration. It replays the evidence against the system as it is now. If every answer matches, the rules stand. Where answers differ, it relearns only the calls involved and prints each changed rule, before and after, with the try that shows it, and exits with an error. `flint diff --accept` rewrites `behaviour.flint` with the new rules.
+`flint diff` is for continuous integration. It replays the evidence against the system as it is now, and reads back the same records. A try that differs is made once more, slowly, because some systems refuse the same step twice within a second. If every answer and every record matches, the rules stand. Where something differs, it relearns only the calls involved, prints each changed rule, before and after, and each changed record, with the try that shows it, and exits with an error. It sees only what FlintAM read while learning. So it doesn't see a call that starts to change a record it doesn't name, an order made twice, or a refused call that changes something anyway. What is different each time is left out, such as a time, or a status that a background job sets, and the report names it. A field that changes with the day, or that a background job sets much sooner or later than before, can show up as a change: take it out of `schema.flint` and run `flint learn` again. `flint diff --accept` rewrites `behaviour.flint` with the new rules.
 
 To see it, restart the shop with its refund crash fixed. The sample services take `--fix` with the ids of their planted bugs, and `b2` is the refund crash:
 
@@ -187,7 +187,7 @@ In GitHub Actions, the FlintAM diff action does this on every pull request. It s
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: spanflux/flintam@v0.1.11
+- uses: spanflux/flintam@v0.1.12
   with:
     start: python app.py --port 8000
     ready-url: http://127.0.0.1:8000/users

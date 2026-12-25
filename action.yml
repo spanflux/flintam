@@ -27,7 +27,7 @@ inputs:
 
 outputs:
   result:
-    description: "match (the rules stand), changed (a rule changed) or stopped (the service stopped answering, or FlintAM could not run)."
+    description: "match (the rules stand), changed (a rule or a record changed) or stopped (the service stopped answering, or FlintAM could not run)."
     value: ${{ steps.diff.outputs.result }}
 
 runs:
@@ -78,7 +78,7 @@ runs:
         case $code in
           0) echo "result=match" >> "$GITHUB_OUTPUT" ;;
           1) echo "result=changed" >> "$GITHUB_OUTPUT"
-             echo "::error title=FlintAM diff::A rule in behaviour.flint changed. The job summary shows each one, before and after." ;;
+             echo "::error title=FlintAM diff::The service no longer does what was recorded. The job summary shows what changed." ;;
           *) echo "result=stopped" >> "$GITHUB_OUTPUT"
              if [ -f "$RUNNER_TEMP/flint-service.log" ]; then tail -n 40 "$RUNNER_TEMP/flint-service.log"; fi ;;
         esac
