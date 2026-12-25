@@ -2,6 +2,7 @@ import io
 import json
 import re
 import shutil
+import time
 
 import pytest
 
@@ -495,6 +496,42 @@ def test_cli_diff_lists_changed_records_when_relearning_stops(learned_service, m
     assert "no rules compared" in out and "Changed rules" not in out
     assert re.search(r"Changed records:\n  cancel\n    product\.stock was \d+, now \d+\n", out)
     assert re.search(r"`product\.stock` was \d+, now \d+", summary.read_text())
+
+
+def refuse_repeats(shop, within):
+    """From now on the shop answers 429 to a call it already got in the last
+    `within` seconds, as some services do against double clicks."""
+    last, dispatch = {}, shop.dispatch
+
+    def guarded(method, path, headers, raw):
+        if path == "/__reset":
+            last.clear()
+        elif method == "POST":
+            before, last[path, raw] = last.get((path, raw), 0), time.monotonic()
+            if last[path, raw] - before < within:
+                return 429, {"error": "duplicate request"}
+        return dispatch(method, path, headers, raw)
+
+    shop.dispatch = guarded
+
+
+def test_cli_diff_and_replay_say_which_tries_match_only_slowly(learned_service, monkeypatch, capsys):
+    """The rules stand, and a new guard against fast calls doesn't go unseen."""
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    monkeypatch.setattr("flint.tool.replay.PAUSE", 0.1)
+    refuse_repeats(running.shop, within=0.05)
+    summary = folder / "summary.md"
+    assert main(["diff", "--summary", str(summary)]) == 0
+    out = capsys.readouterr().out
+    assert "the rules stand" in out and not WORDS.search(out)
+    note = re.search(r"\d+ tries match only with a pause before each call \(tries (\d+), [\d, ]+\): "
+                     r"the service may refuse calls that come too fast\.", out)
+    assert note and note[0] in summary.read_text()
+    assert main(["replay", note[1]]) == 0
+    assert "the try matches, with a pause before each call\n" in capsys.readouterr().out
+    assert main(["replay", "--all"]) == 0
+    assert f"try {note[1]}: matches, with a pause before each call\n" in capsys.readouterr().out
 
 
 def test_cli_diff_and_replay_show_a_changed_record(learned_service, monkeypatch, capsys):

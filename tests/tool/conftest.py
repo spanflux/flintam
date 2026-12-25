@@ -17,6 +17,12 @@ class Running:
         self.server.server_close()
 
 
+@pytest.fixture(autouse=True)
+def _no_pauses(monkeypatch):
+    """A try that differs is made again at once: the test services need no pauses."""
+    monkeypatch.setattr("flint.tool.replay.PAUSE", 0)
+
+
 @pytest.fixture
 def served():
     """Start a tinyshop on a free port."""

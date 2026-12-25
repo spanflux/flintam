@@ -26,7 +26,7 @@ from flint.records.lang import format_case
 from flint.records.mind import LearnResult, learn
 from flint.records.rules import World
 from flint.records.schema import Schema, State, Value
-from flint.tool.replay import RecordChange, matches, replay
+from flint.tool.replay import RecordChange, Replays, matches
 
 MAX_STATES = 2_000  # states compared on
 MAX_CALLS_PER_STATE = 200  # argument choices per call and state
@@ -41,6 +41,7 @@ class DiffResult:
     learned: LearnResult | None = None  # the relearning, when there was one
     # (call, what it leaves different, first try that shows it), each field once a call
     records: list[tuple[str, RecordChange, int]] = field(default_factory=list)
+    slow: list[int] = field(default_factory=list)  # tries that matched only with a pause before each call
 
 
 def _default(kind: str, words: tuple[str, ...]) -> Value:
@@ -111,8 +112,9 @@ def diff(adapter: Adapter, committed: World, tries, schema: Schema, seed: int = 
     mismatched = []
     differs: dict[str, int] = {}  # call -> the first try whose differing step is that call
     records: dict[tuple, tuple[str, RecordChange, int]] = {}
+    again = Replays(adapter)
     for t in tries:
-        steps = replay(adapter, t)
+        steps = again(t)
         if not matches(t, steps):
             mismatched.append(t)
             for s in steps:
@@ -121,12 +123,13 @@ def diff(adapter: Adapter, committed: World, tries, schema: Schema, seed: int = 
                 for ch in s.records:
                     records.setdefault((s.call.name, ch.type, ch.field), (s.call.name, ch, t.n))
     if not mismatched:
-        return DiffResult(True, [], committed, [])
+        return DiffResult(True, [], committed, [], slow=again.slow)
     names = frozenset(c.name for t in mismatched for c in t.calls)
     result = learn(adapter, schema, expects=committed.expects, seed=seed, max_calls=max_calls,
                    only=names, keep=committed)
     if result.stopped:  # a half-learned world says nothing about what changed
-        return DiffResult(False, [], committed, [t.n for t in mismatched], result, list(records.values()))
+        return DiffResult(False, [], committed, [t.n for t in mismatched], result,
+                          list(records.values()), again.slow)
     states = compare_states(schema, result.start)
     dom = compare_domain(schema, [committed, result.world], result.start)
     # a call counts as changed only if one of its own calls answered differently
@@ -137,4 +140,5 @@ def diff(adapter: Adapter, committed: World, tries, schema: Schema, seed: int = 
     keep = {name for name, _, _, _ in changed}
     new_world = World(schema, tuple(result.world.rules(r.sig.name) if r.sig.name in keep else r
                                     for r in committed.calls), committed.expects)
-    return DiffResult(False, changed, new_world, [t.n for t in mismatched], result, list(records.values()))
+    return DiffResult(False, changed, new_world, [t.n for t in mismatched], result,
+                      list(records.values()), again.slow)

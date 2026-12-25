@@ -7,6 +7,7 @@ import pytest
 from flint.adapters.memory import MemoryAdapter
 from flint.records.lang import parse
 from flint.records.mind import learn
+from flint.records.schema import Outcome
 from flint.tool.diff import diff
 from flint.tool.replay import matches, replay, replay_all
 from flint.tool.rulesfile import read_evidence, write_evidence
@@ -53,6 +54,28 @@ class Slips(FreshIds):
             self.state["slip"][self.next] = {"used": False}
             self.state["order"][out.created[1]]["slip"] = 1 if self.wrong else self.next
         return out
+
+
+class Guarded(MemoryAdapter):
+    """Refuses the same call twice within a second, as some services do
+    against double clicks. `thinks` is the time the caller takes before each
+    call; the test's clock counts it, and the pauses."""
+
+    def __init__(self, world, start, clock, thinks):
+        super().__init__(world, start)
+        self.clock, self.thinks, self.last = clock, thinks, {}
+
+    def reset(self):
+        super().reset()
+        self.last = {}
+
+    def call(self, c):
+        self.clock.append(self.thinks)
+        now = sum(self.clock)
+        if now - self.last.get(c.name, -9) < 1:
+            return Outcome(429, None, None)
+        self.last[c.name] = now
+        return super().call(c)
 
 
 def recorded(adapter, world, tmp_path):
@@ -130,6 +153,29 @@ def test_a_field_that_points_to_an_old_record_instead_of_a_new_one_is_a_change(t
     changed = {(s.call.name, ch.type, ch.field) for t in tries
                for s in replay(Slips(world, START, wrong=True), t) for ch in s.records}
     assert changed == {("create_order", "order", "slip")}
+
+
+def test_a_service_that_refuses_the_same_call_twice_in_a_second_has_not_changed(tmp_path, monkeypatch):
+    """Learning thinks between its calls, and replaying doesn't."""
+    world, clock = parse(SHOP), []
+    result, tries = recorded(Guarded(world, START, clock, thinks=5), world, tmp_path)
+    fast = Guarded(world, START, clock, thinks=0.01)
+    refused = [t.n for t in tries if not matches(t, replay(fast, t))]
+    assert refused  # tries that differ when their calls come at once
+    monkeypatch.setattr("flint.tool.replay.PAUSE", 2)
+    monkeypatch.setattr("time.sleep", clock.append)
+    r = diff(fast, result.world, tries, world.schema)
+    assert r.same and r.slow == refused  # and the report can say which they were
+
+
+def test_a_change_in_many_tries_costs_the_pause_once(shop, monkeypatch):
+    world, result, tries = shop
+    slept = []
+    monkeypatch.setattr("flint.tool.replay.PAUSE", 2)
+    monkeypatch.setattr("time.sleep", slept.append)
+    r = diff(MemoryAdapter(parse(KEEPS_STOCK), START), result.world, tries, world.schema)
+    assert len(r.mismatched) > 1 and {name for name, _, _ in r.records} == {"cancel"}
+    assert 0 < len(slept) <= max(len(t.calls) for t in tries)
 
 
 def test_evidence_without_reads_is_compared_by_answer_only(shop, tmp_path):

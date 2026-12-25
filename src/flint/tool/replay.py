@@ -11,15 +11,22 @@ recorded id.
 
 What the evidence did not read back can't be compared: a call that now also
 changes some other record matches.
+
+Learning thinks between its calls and replaying doesn't, so a service that
+refuses the same thing twice within a second can answer differently though
+nothing changed. `Replays` makes a try that differs again, slowly.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
 from flint.adapters.base import Adapter
 from flint.records.schema import Call, Outcome, Ref, Schema, Value
+
+PAUSE = 2.0  # seconds before each call of a try made again
 
 
 @dataclass(frozen=True)
@@ -127,9 +134,10 @@ def _compare(adapter: Adapter, read, ids: _Ids) -> tuple[RecordChange, ...]:
     return tuple(out)
 
 
-def replay(adapter: Adapter, t) -> list[Step]:
-    """Reset, make the try's calls again. A step unpacks as (call, expected,
-    got); a call with no recorded outcome has `expected` None."""
+def replay(adapter: Adapter, t, pause: float = 0) -> list[Step]:
+    """Reset, make the try's calls again, with `pause` seconds before each. A
+    step unpacks as (call, expected, got); a call with no recorded outcome has
+    `expected` None."""
     adapter.reset()
     reads = getattr(t, "reads", None)
     ids = _Ids(adapter.schema, getattr(t, "start", None) or {})
@@ -137,6 +145,8 @@ def replay(adapter: Adapter, t) -> list[Step]:
     steps = []
     for i, c in enumerate(t.calls):
         want = t.outcomes[i] if i < len(t.outcomes) else None
+        if pause:
+            time.sleep(pause)
         got = adapter.call(ids.call(c))
         if want and want.created and got.created and want.created[0] == got.created[0]:
             ids.pair(got.created[0], want.created[1], got.created[1])
@@ -152,6 +162,38 @@ def matches(t, steps) -> bool:
     return len(t.outcomes) == len(t.calls) and all(s.same for s in steps)
 
 
+def _difference(steps: list[Step]) -> tuple | None:
+    """What the first step that differs shows: the same for every try that shows it."""
+    s = next((s for s in steps if not s.same), None)
+    if s is None:
+        return None
+    return (s.call.name, s.want and s.want.code, s.got.code, s.got.created and s.got.created[0],
+            tuple((ch.type, ch.field) for ch in s.records))
+
+
+class Replays:
+    """Replays tries. One that differs is made again with a pause before each
+    call, and counts as it went then, unless a try made slowly has shown the
+    same difference already."""
+
+    def __init__(self, adapter: Adapter):
+        self.adapter = adapter
+        self.slow: list[int] = []  # the tries that matched only with the pauses
+        self._stays: set[tuple | None] = set()  # differences the pauses did not change
+
+    def __call__(self, t) -> list[Step]:
+        steps = replay(self.adapter, t)
+        if matches(t, steps) or _difference(steps) in self._stays:
+            return steps
+        steps = replay(self.adapter, t, PAUSE)
+        if matches(t, steps):
+            self.slow.append(t.n)
+        else:
+            self._stays.add(_difference(steps))
+        return steps
+
+
 def replay_all(adapter: Adapter, tries) -> dict[int, bool]:
     """Try number -> whether every step went as recorded."""
-    return {t.n: matches(t, replay(adapter, t)) for t in tries}
+    again = Replays(adapter)
+    return {t.n: matches(t, again(t)) for t in tries}

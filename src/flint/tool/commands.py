@@ -24,7 +24,7 @@ from flint.records.mind import _word, learn
 from flint.records.rules import Expect
 from flint.records.schema import Call, Schema
 from flint.tool.diff import compare_domain, diff
-from flint.tool.replay import RecordChange, Step, matches, replay, same_outcome
+from flint.tool.replay import RecordChange, Replays, Step, matches, same_outcome
 from flint.records.memory import Memory, fingerprint, read_memory
 from flint.tool.rulesfile import (
     EVIDENCE_NAME,
@@ -315,10 +315,12 @@ def cmd_replay(args) -> int:
     else:
         chosen = tries
     bad = 0
+    again = Replays(adapter)
     for t in chosen:
-        steps = replay(adapter, t)
+        steps = again(t)
         ok = matches(t, steps)
         bad += not ok
+        slowly = ", with a pause before each call" if t.n in again.slow else ""
         if len(chosen) == 1:
             print(f"try {t.n}:")
             for i, s in enumerate(steps, 1):
@@ -328,7 +330,7 @@ def cmd_replay(args) -> int:
             if len(t.outcomes) > len(t.calls):
                 print(f"  {len(t.outcomes) - len(t.calls)} recorded outcomes have no call")
         elif ok:
-            print(f"try {t.n}: matches")
+            print(f"try {t.n}: matches{slowly}")
         else:
             first = next((i for i, s in enumerate(steps) if not s.same), None)
             if first is None:
@@ -340,7 +342,7 @@ def cmd_replay(args) -> int:
     if bad:
         print(f"{bad} of {len(chosen)} tries differ from what was recorded.")
         return 1
-    print("all tries match" if len(chosen) > 1 else "the try matches")
+    print("all tries match" if len(chosen) > 1 else f"the try matches{slowly}")
     return 0
 
 
@@ -496,15 +498,28 @@ def cmd_what_if(args) -> int:
     return 0
 
 
+def _slow_note(slow: list[int]) -> str:
+    """The tries that matched only when made slowly: no changed rule, but a
+    version that began to refuse fast calls would show only here."""
+    shown = ", ".join(str(n) for n in slow)
+    which = (f"{len(slow)} tries match only with a pause before each call (tries {shown})" if len(slow) > 1
+             else f"Try {shown} matches only with a pause before each call")
+    return f"{which}: the service may refuse calls that come too fast."
+
+
 def diff_markdown(r, total: int) -> str:
     """The diff as Markdown, for a CI job's summary page (GitHub's step summary)."""
     out = ["## flint diff", ""]
     if r.same:
         out.append(f"All {total} recorded tries match: the rules stand.")
+        if r.slow:
+            out += ["", _slow_note(r.slow)]
         return "\n".join(out) + "\n\n"
     shown = ", ".join(str(n) for n in r.mismatched)
     out.append(f"{len(r.mismatched)} of {total} recorded tries no longer match (tries {shown}).")
     out.append("")
+    if r.slow:
+        out += [_slow_note(r.slow), ""]
     records = ["### Changed records", ""] if r.records else []
     records += [f"- `{name}`: `{_was_now(ch).replace(' was', '` was', 1)} (`flint replay {n}`)"
                 for name, ch, n in r.records]
@@ -549,9 +564,13 @@ def cmd_diff(args) -> int:
             f.write(diff_markdown(r, len(tries)))
     if r.same:
         print(f"All {len(tries)} recorded tries match: the rules stand.")
+        if r.slow:
+            print(_slow_note(r.slow))
         return 0
     shown = ", ".join(str(n) for n in r.mismatched)
     print(f"{len(r.mismatched)} of {len(tries)} recorded tries no longer match (tries {shown}).")
+    if r.slow:
+        print(_slow_note(r.slow))
     if r.learned is not None and r.learned.stopped:
         print(f"The service stopped answering during relearning: {r.learned.stopped}; "
               f"no rules compared.")
