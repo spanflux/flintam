@@ -4,7 +4,8 @@ import pytest
 
 from flint.adapters.base import AdapterError
 from flint.adapters.memory import MemoryAdapter
-from flint.records.goal import parse_goal, parse_records, pursue
+from flint.records.engine import step
+from flint.records.goal import believes, parse_goal, parse_records, pursue
 from flint.records.lang import parse
 from flint.records.memory import read_memory
 from flint.records.mind import _Mind
@@ -221,6 +222,119 @@ def test_a_call_that_fails_for_no_reason_it_can_see_is_tried_once(remember):
     assert (p.answer, p.tries) == ("none", 1)
 
 
+def test_it_goes_by_what_it_did_before_where_no_rule_can_say_it(remember):
+    # two orders that look the same, and only the first can be shipped
+    memory = remember(Stuck(SHOP, PAID), [[call("ship", 2, o=1)], [call("ship", 2, o=2)], [call("ship", 1, o=1)]])
+    first, second = (go(Stuck(SHOP, PAID), memory, f"order {o}: status = shipped",
+                        only=parse_records(f"order {o}", SHOP.schema)) for o in (1, 2))
+    assert (first.answer, first.tries) == ("done", 1)
+    assert (second.answer, second.tries) == ("none", 0)
+
+
+class Picky(MemoryAdapter):
+    """Ships order 1 and no other, and nothing about them says why."""
+
+    def call(self, c):
+        if c.name == "ship" and dict(c.args)["o"] != 1:
+            self.calls_made += 1
+            return Outcome(409)
+        return super().call(c)
+
+
+def test_a_wrong_guess_doesnt_stop_it_when_it_went_as_it_did_before(remember):
+    start = {**START, "order": {**{o: {"status": "paid", "gift": False} for o in (1, 2, 3, 4)},
+                                5: {"status": "shipped", "gift": False}}}
+    memory = remember(Picky(SHOP, start), [[call("ship", 2, o=o)] for o in (2, 3, 4, 1)] +
+                      [[call("ship", 1, o=1)], [call("refund", o=5)], [call("refund", o=1)]])
+    rules = believes(SHOP.schema, memory).world
+    assert step(rules, start, call("ship", 2, o=1))[0].code == 409  # its rules say no, and it knows better
+    p = go(Picky(SHOP, start), memory, "order 1: status = refunded")
+    assert (p.answer, p.tries, names(p.way)) == ("done", 1, ["ship", "refund"])
+
+
+class Wrapping(MemoryAdapter):
+    """Shipping order 2 wraps it up as a gift, and nothing about the order says why."""
+
+    def call(self, c):
+        out = super().call(c)
+        if c.name == "ship" and out.code == 200 and dict(c.args)["o"] == 2:
+            self.state = {**self.state, "order": {**self.state["order"], 2: {"status": "shipped", "gift": True}}}
+        return out
+
+
+def test_it_thinks_on_from_what_happened_where_no_rule_can_say_it(remember):
+    start = {**START, "order": {**{o: {"status": "paid", "gift": False} for o in (1, 2, 3, 4)},
+                                5: {"status": "paid", "gift": True}}}
+    memory = remember(MemoryAdapter(SHOP, start), [[call("ship", 2, o=o)] for o in (1, 3, 4)] + [
+        [call("ship", 1, o=1)], [call("ship", 2, o=1), call("refund", o=1)], [call("refund", o=1)],
+        [call("ship", 2, o=5), call("refund", o=5)], [call("unwrap", o=5)]])
+    p = go(Wrapping(SHOP, start), memory, "order 2: status = refunded")
+    assert (p.answer, p.tries, names(p.way)) == ("done", 2, ["ship", "unwrap", "refund"])
+    assert step(believes(SHOP.schema, memory).world, start, call("ship", 2, o=2))[1]["order"][2]["gift"] is False
+
+
+class Counting(MemoryAdapter):
+    """Numbers its new notes on and on: starting over doesn't start the numbers over."""
+
+    last = 100
+
+    def call(self, c):
+        out = super().call(c)
+        if out.created:
+            typ, rid = out.created
+            Counting.last += 1
+            recs = dict(self.state[typ])
+            self.state[typ] = {**{k: v for k, v in recs.items() if k != rid}, Counting.last: recs[rid]}
+            out = Outcome(out.code, created=(typ, Counting.last))
+        return out
+
+
+DESK = parse("""
+world desk
+record user
+  role {member}
+record board
+  full bool
+record note
+  open bool
+call write() as user u
+  else -> 201, new note(open=true)
+call pin(note n, board b) as user u
+  case n.open = true -> 200, n.open = false, b.full = true
+  else -> 409
+call tape(note n, board b) as user u
+  case n.open = true -> 200, b.full = true
+  else -> 409
+""")
+ROOM = {"user": {1: {"role": "member"}}, "board": {1: {"full": False}}, "note": {3: {"open": False}}}
+WROTE = [[call("write")], [call("write"), call("pin", n=4, b=1)], [call("write"), call("tape", n=4, b=1)],
+         [call("pin", n=3, b=1)], [call("tape", n=3, b=1)]]
+
+
+def test_an_app_that_numbers_its_records_on_and_on_is_no_trouble(remember):
+    memory = remember(Counting(DESK, ROOM), WROTE)
+    assert dict(memory.episodes[1].calls[1].args)["n"] > 100  # it remembers the app's own number
+    p = go(Counting(DESK, ROOM), memory, "board 1: full = true")
+    assert (p.answer, p.tries, names(p.way)) == ("done", 1, ["write", "pin"])
+
+
+class Closed(Counting):
+    """Its new notes come closed now, and nothing says why."""
+
+    def call(self, c):
+        out = super().call(c)
+        if out.created:
+            self.state = {**self.state, "note": {**self.state["note"], out.created[1]: {"open": False}}}
+        return out
+
+
+def test_a_beginning_that_no_rule_explains_and_it_cant_remember_isnt_made_again(remember):
+    p = go(Closed(DESK, ROOM), remember(Counting(DESK, ROOM), WROTE), "board 1: full = true")
+    # two ways begin with writing a note, and its number is another one each time
+    assert (p.answer, p.tries) == ("none", 1)
+    assert names(p.result.tries[-1].calls) == ["write"]
+
+
 def test_no_way_that_begins_like_one_that_went_wrong_is_taken(remember):
     shop = parse(SHOP_TEXT + """
 call takeback(order o) as user u
@@ -423,7 +537,8 @@ def test_it_tells_what_it_thought_and_did(remember):
     assert told[0][1] == START
     (first, knew), (second, knows) = told[1][1], told[3][1]
     assert first.answer == "way" and second == p.thoughts
-    assert knew.rules("refund") != knows.rules("refund") and knew.rules("pay") == knows.rules("pay")
+    assert knew.world.rules("refund") != knows.world.rules("refund")
+    assert knew.world.rules("pay") == knows.world.rules("pay")
     way, seen, reached = told[2][1]
     assert (names(way), [t.code for t in seen], reached) == (["ship", "refund"], [200, 409], False)
     assert told[4][1][2] is True

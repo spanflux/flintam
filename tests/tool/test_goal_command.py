@@ -60,6 +60,32 @@ def test_like_that_already(learned_service, capsys):
     assert files(folder) == before
 
 
+def test_it_goes_by_what_it_did_before_and_says_so(learned_service, capsys, tmp_path):
+    running, folder, _ = learned_service
+    # 5 at once gave 5 twice and then 71, which no rule can explain
+    evidence, five = folder / "behaviour.evidence.jsonl", {"name": "restock", "args": {"p": 2, "n": 5}, "caller": 2}
+    n = max(t.n for t in read_evidence(evidence))
+    with evidence.open("a") as f:
+        for k, stock in enumerate((5, 5, 71), 1):
+            read = {"after": {"product": {"2": {"price": 5, "stock": stock}}}, "touched": [["product", 2]], "cut": False}
+            f.write(json.dumps({"try": n + k, "test": False, "calls": [five], "reads": [read],
+                                "outcomes": [{"code": 200, "created": None}]}) + "\n")
+    goal = ["goal", "product 2: stock = 71", "--config", str(folder)]
+    plan = "  1. restock(p=2, n=5) as user#2 -> 200: product 2: stock 0 -> 71\n"
+    assert main([*goal, "--think"]) == 0
+    assert plan in capsys.readouterr().out
+    # today 5 is just 5 again, so it takes 71
+    path = tmp_path / "thoughts.jsonl"
+    assert main([*goal, "--out", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert plan in out and "That didn't get there. It learned from it and thinks again.\n" in out
+    assert "Done after 2 tries." in out
+    first = next(x for x in map(json.loads, path.read_text().splitlines()) if "try" in x)
+    assert first["call"] == five
+    assert (first["expected"]["changes"], first["changes"]) == \
+        ({"product 2": {"stock": [0, 71]}}, {"product 2": {"stock": [0, 5]}})
+
+
 def test_no_way(learned_service, capsys):
     running, folder, _ = learned_service
     before = files(folder)
@@ -220,6 +246,22 @@ def test_everything_goes_to_a_file(learned_service, capsys, tmp_path):
     assert (done["code"], done["changes"], done["expected"]) == \
         (200, {"product 2": {"stock": [0, 5]}}, {"code": 200, "changes": {"product 2": {"stock": [0, 5]}}})
     assert lines[-1] == {"answer": "done", "tries": 1, "way": came_to["way"], "learned": []}
+
+
+def test_the_file_says_what_each_step_was_expected_to_do_after_the_one_before(learned_service, tmp_path):
+    running, folder, _ = learned_service
+    # it filled up product 2 before, when nobody had ordered anything yet
+    evidence, fill = folder / "behaviour.evidence.jsonl", {"name": "restock", "args": {"p": 2, "n": 5}, "caller": 2}
+    read = {"after": {"product": {"2": {"price": 5, "stock": 5}}}, "touched": [["product", 2]], "cut": False}
+    with evidence.open("a") as f:
+        f.write(json.dumps({"try": max(t.n for t in read_evidence(evidence)) + 1, "test": False, "calls": [fill],
+                            "outcomes": [{"code": 200, "created": None}], "reads": [read]}) + "\n")
+    path = tmp_path / "thoughts.jsonl"
+    assert main(["goal", "product 1: stock = 2", "product 2: stock = 5", "--config", str(folder), "--out", str(path)]) == 0
+    steps = [x for x in map(json.loads, path.read_text().splitlines()) if "try" in x]
+    assert [x["call"]["name"] for x in steps] == ["create_order", "restock"]
+    assert [x["expected"] for x in steps] == [{"code": x["code"], "changes": x["changes"]} for x in steps]
+    assert steps[1]["changes"] == {"product 2": {"stock": [0, 5]}}
 
 
 @pytest.mark.parametrize("argv, says", [

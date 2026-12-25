@@ -3,9 +3,10 @@
 import pytest
 
 from flint.records.engine import step
-from flint.records.goal import Goal, not_seen_to_work, parse_goal, parse_records, think
+from flint.records.goal import Beliefs, Goal, not_seen_to_work, parse_goal, parse_records
+from flint.records.goal import think as think_with
 from flint.records.lang import parse
-from flint.records.observe import Transition
+from flint.records.observe import Transition, left_by
 from flint.records.schema import Call
 
 # two orders, two people; small enough to count every thought by hand
@@ -51,6 +52,10 @@ def goal(*texts) -> Goal:
 
 def order(rid, **fields):
     return {**START, "order": {**START["order"], rid: {**START["order"][rid], **fields}}}
+
+
+def think(world, start, g, seen=(), **kw):
+    return think_with(Beliefs(world, start, seen), g, **kw)
 
 
 # ------------------------------------------------------------------ the goal
@@ -172,6 +177,29 @@ def test_the_last_thought_it_may_have_still_counts():
 def test_a_number_in_the_goal_is_one_it_tries():
     t = think(SHOP, START, goal("product 7: stock = 50"))
     assert t.way == (Call("restock", (("p", 7), ("n", 47)), 1),)
+
+
+def test_an_amount_it_used_before_is_one_it_tries():
+    till = parse("""
+world till
+record user
+  role {member}
+record bill
+  status {open, closed}
+  total int
+  paid int
+call pay(bill b, int amount) as user u
+  else -> 200, b.paid += amount
+call close(bill b) as user u
+  case b.paid >= b.total -> 200, b.status = closed
+  else -> 409
+""")
+    start = {"user": {1: {"role": "member"}}, "bill": {b: {"status": "open", "total": 70, "paid": 0} for b in (1, 2)}}
+    paid = Transition(call("pay", 1, b=2, amount=70), start, 200, {"bill": {2: {"status": "open", "total": 70, "paid": 70}}},
+                      frozenset({("bill", 2)}), 1, -1)
+    g = parse_goal(["bill 1: status = closed"], till.schema)
+    assert think(till, start, g).answer == "none"
+    assert think(till, start, g, [paid]).way == (call("pay", 1, b=1, amount=70), call("close", 1, b=1))
 
 
 @pytest.mark.parametrize("text, n", [("product 7: stock > 90", 88), ("product 7: stock >= 90", 87)])
@@ -330,6 +358,210 @@ def test_a_list_of_records_that_makes_no_sense_says_why(text, says):
     with pytest.raises(ValueError) as e:
         parse_records(text, SHOP.schema)
     assert says in str(e.value)
+
+
+# ------------------------------------------------------- what it did before
+
+
+def call(name, caller=1, **args):
+    return Call(name, tuple(args.items()), caller)
+
+
+def did(*calls, start=START, n=1):
+    """A try it remembers: each call, the code it gave and the records read back after it."""
+    out, state = [], start
+    for c, code, after in calls:
+        touched = frozenset((typ, rid) for typ, recs in after.items() for rid in recs)
+        out.append(Transition(c, state, code, after, touched, n, -1))
+        state = left_by(out[-1])
+    return out
+
+
+def read(rid, **fields):
+    return {"order": {rid: {**START["order"][rid], **fields}}}
+
+
+def names(t):
+    return [c.name for c in t.way]
+
+
+def test_what_it_did_before_counts_more_than_its_rules():
+    g = goal("order 1: status = paid")
+    refused = did((call("pay", 1, o=1), 409, {})) + did((call("pay", 2, o=1), 409, {}), n=2)
+    assert think(SHOP, START, g, steps=1).answer == "way"
+    assert think(SHOP, START, g, refused, steps=1).answer == "none"
+
+
+def test_where_its_rules_were_wrong_a_call_does_the_same_again_on_records_that_look_the_same():
+    g = goal("order 1: status = paid")
+    refused = did((call("pay", 1, o=1), 409, {})) + did((call("pay", 2, o=1), 409, {}), n=2)
+    # sending another order first makes no difference, but more of its own product might
+    assert think(SHOP, START, g, refused, only=[("order", 2)]).answer == "none"
+    assert names(think(SHOP, START, g, refused, only=[("product", 7)])) == ["restock", "pay"]
+
+
+TEAMS = parse("""
+world teams
+record team
+  plan {free, paid}
+record user
+  role {customer, staff}
+  team -> team
+record product
+  stock int
+record order
+  status {unpaid, paid}
+  gift bool
+  product -> product
+call pay(order o) as user u
+  case o.status = unpaid -> 200, o.status = paid
+  else -> 409
+""")
+THEN = {"team": {3: {"plan": "free"}}, "user": {1: {"role": "customer", "team": 3}},
+        "product": {7: {"stock": 1}, 8: {"stock": 1}},
+        "order": {1: {"status": "unpaid", "gift": False, "product": 7},
+                  2: {"status": "unpaid", "gift": False, "product": 8}}}
+
+
+def later(typ, rid, **fields):
+    return {**THEN, typ: {**THEN[typ], rid: {**THEN[typ][rid], **fields}}}
+
+
+@pytest.mark.parametrize("now, answer", [
+    (later("order", 1, gift=True), "way"),  # the order itself, what it is for, who pays, and their team:
+    (later("product", 7, stock=2), "way"),  # a rule could look at these, so one of them may be why
+    (later("user", 1, role="staff"), "way"),
+    (later("team", 3, plan="paid"), "way"),
+    (later("order", 2, gift=True), "none"),
+    (later("product", 8, stock=2), "none"),
+])
+def test_the_same_look_is_that_of_every_record_a_rule_could_look_at(now, answer):
+    refused = did((call("pay", 1, o=1), 409, {}), start=THEN)
+    assert think(TEAMS, now, parse_goal(["order 1: status = paid"], TEAMS.schema), refused, steps=1).answer == answer
+
+
+@pytest.mark.parametrize("now, answer", [(later("product", 8, stock=2), "way"), (later("order", 2, gift=True), "none")])
+def test_what_it_changed_out_of_sight_must_look_the_same_too(now, answer):
+    # paying the first order paid the second one as well
+    orders = {o: {**THEN["order"][o], "status": "paid"} for o in (1, 2)}
+    both = Transition(call("pay", 1, o=1), THEN, 200, {"order": {1: orders[1]}}, frozenset({("order", 1)}), 1, -1,
+                      {"order": {2: orders[2]}})
+    g = parse_goal(["order 1: status = paid", "order 2: status = paid"], TEAMS.schema)
+    assert think(TEAMS, now, g, [both], steps=1).answer == answer
+
+
+def test_a_call_refused_as_before_is_a_thought_too():
+    refused = did((call("pay", 1, o=1), 409, {}), start=order(2, status="shipped"))
+    assert think(SHOP, START, goal("order 1: gift = true"), refused, steps=1).imagined == 13
+
+
+def test_what_a_call_changed_then_it_changes_again():
+    # paying it sent it at once, on a day when order 2 was on its way
+    sent = did((call("pay", 1, o=1), 200, read(1, status="shipped")), start=order(2, status="shipped"))
+    assert names(think(SHOP, START, goal("order 1: status = refunded"), sent)) == ["pay", "refund"]
+    unclear = Beliefs(SHOP, START, sent, unclear={0})
+    assert names(think_with(unclear, goal("order 1: status = refunded"))) == ["pay", "ship", "refund"]
+
+
+def test_of_two_times_the_more_similar_one_counts_and_else_the_last():
+    def day(two, seven):
+        return {"user": {1: START["user"][1]}, "product": {7: {"stock": 3}, 8: {"stock": seven}},
+                "order": {1: START["order"][1], 2: {**START["order"][2], "status": two}}}
+
+    def pays(start, *seen):
+        return think(SHOP, start, goal("order 1: status = paid"), sum(seen, []), steps=1).answer == "way"
+
+    def worked(start, n):
+        return did((call("pay", 1, o=1), 200, read(1, status="paid")), start=start, n=n)
+
+    def refused(start, n):
+        return did((call("pay", 1, o=1), 409, {}), start=start, n=n)
+
+    assert pays(day("shipped", 9), worked(day("shipped", 5), 1), refused(day("paid", 5), 2))
+    assert not pays(day("paid", 9), worked(day("shipped", 5), 1), refused(day("paid", 5), 2))
+    assert not pays(day("paid", 9), worked(day("paid", 5), 1), refused(day("paid", 5), 2))
+    assert pays(day("paid", 9), refused(day("paid", 5), 1), worked(day("paid", 5), 2))
+
+
+def test_it_thinks_on_from_what_really_happened():
+    # paying the order sent it at once, which its rules don't say
+    sent = did((call("pay", 1, o=1), 200, read(1, status="shipped")))
+    g = goal("order 1: status = refunded")
+    assert names(think(SHOP, START, g)) == ["pay", "ship", "refund"]
+    assert names(think(SHOP, START, g, sent)) == ["pay", "refund"]
+
+
+def test_a_later_call_counts_after_the_same_calls():
+    g, mine = goal("order 1: status = shipped"), parse_records("order 1", SHOP.schema)
+    stuck = did((call("pay", 1, o=1), 200, read(1, status="paid")), (call("ship", 2, o=1), 409, {}))
+    assert names(think(SHOP, START, g, only=mine, steps=2)) == ["pay", "ship"]
+    assert think(SHOP, START, g, stuck, only=mine, steps=2).answer == "none"
+
+
+def test_a_call_counts_only_after_the_same_calls():
+    g = goal("order 1: status = paid")
+    late = did((call("restock", 1, p=7, n=1), 200, {"product": {7: {"stock": 4}}}), (call("pay", 1, o=1), 409, {}))
+    assert think(SHOP, START, g, late).way == (call("pay", 1, o=1),)
+
+
+def test_a_try_from_another_start_doesnt_count():
+    other = {**START, "product": {7: {"stock": 4}}}
+    refused = did((call("pay", 1, o=1), 409, {}), start=other)
+    assert think(SHOP, START, goal("order 1: status = paid"), refused).way == (call("pay", 1, o=1),)
+
+
+def test_the_last_time_counts():
+    then = did((call("pay", 1, o=1), 409, {}))
+    now = did((call("pay", 1, o=1), 200, read(1, status="shipped")), n=2)
+    assert names(think(SHOP, START, goal("order 1: status = shipped"), then + now)) == ["pay"]
+
+
+def test_what_isnt_clear_doesnt_count():
+    calls = did((call("pay", 1, o=1), 409, {}), (call("pay", 1, o=1), 200, read(1, status="shipped")))
+    g = goal("order 1: status = paid")
+    assert think_with(Beliefs(SHOP, START, calls, unclear={0}), g).way == (call("pay", 1, o=1),)
+    # nor does anything after it
+    twice = (call("pay", 1, o=1), call("pay", 1, o=1))
+    clear, unclear = Beliefs(SHOP, START, calls), Beliefs(SHOP, START, calls, unclear={0})
+    assert [code for _, code, _, _ in clear.follow(twice)] == [409, 200]
+    assert [code for _, code, _, _ in unclear.follow(twice)] == [200, 409]
+
+
+def test_the_same_records_are_the_same_situation_in_whatever_order_they_were_read():
+    backwards = dict(reversed(START["order"][1].items()))
+    refused, heard = did((call("pay", 1, o=1), 409, {"order": {1: backwards}})), []
+    think(SHOP, START, goal("order 1: gift = true"), refused, steps=1, note=lambda *a: heard.append(a))
+    assert [(a[2], a[3]) for a in heard if a[1] == call("pay", 1, o=1)] == [(409, 0)]
+
+
+def test_a_new_record_with_a_number_nobody_could_foresee_is_left_to_the_rules():
+    world = parse("""
+world desk
+record user
+  role {member}
+  done int
+record note
+  open bool
+call write() as user u
+  else -> 201, new note(open=true)
+call shut(note n) as user u
+  case n.open = true -> 200, n.open = false, u.done += 1
+  else -> 409
+""")
+    start = {"user": {1: {"role": "member", "done": 0}}, "note": {3: {"open": False}}}
+    g = parse_goal(["user 1: done = 1"], world.schema)
+    for number, way in ((4, 4), (57, 4)):  # its own numbers start where they like
+        wrote = did((call("write", 1), 201, {"note": {number: {"open": True}}}), start=start)
+        assert think(world, start, g, wrote).way == (call("write", 1), call("shut", 1, n=way))
+
+
+def test_a_way_is_followed_by_what_it_did_and_then_by_its_rules():
+    sent = did((call("pay", 1, o=1), 200, read(1, status="shipped")))
+    way = (call("pay", 1, o=1), call("refund", 1, o=1))
+    steps = list(Beliefs(SHOP, START, sent).follow(way))
+    assert [(c, code) for c, code, _, _ in steps] == [(way[0], 200), (way[1], 200)]
+    assert steps[0][2] is START and steps[1][2] is steps[0][3]
+    assert steps[0][3]["order"][1]["status"] == "shipped" and steps[1][3]["order"][1]["status"] == "refunded"
 
 
 # -------------------------------------------------------- never seen to work

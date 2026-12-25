@@ -2,9 +2,12 @@
 
 A goal is one or more conditions on named records, all true at the same time,
 in the words of the rule language: `order 3: status = refunded`. Flint thinks
-about it in its learned rules alone: from the start state it imagines every
-call, the shortest ways first, until the conditions hold. Refused calls are
-thoughts too. The same goal, rules and start give the same thoughts.
+about it without touching the system: from the start state it imagines every
+call, the shortest ways first, until the conditions hold. Where it made the
+same calls from the same start before, or a call did something its rules don't
+say, it goes by what happened then, and everywhere else by its learned rules.
+Refused calls are thoughts too. The same goal, memory and start give the same
+thoughts.
 
 Then it does it. It resets the system, makes the calls and compares what comes
 back with what it expected. When something went differently and that keeps it
@@ -15,17 +18,17 @@ the system itself, read again, says so.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable, Iterator
 from dataclasses import dataclass, replace
 
 from flint.adapters.base import Adapter, AdapterError, BudgetSpent
 from flint.records.engine import holds, step, value_of
-from flint.records.experiment import Domain, Planning, _moves, domain
+from flint.records.experiment import Domain, _moves, domain
 from flint.records.lang import _PATH, RecordsParseError, _fmt_test, _fmt_value, _parse_test
 from flint.records.learn import learn_call, predicts
 from flint.records.memory import Memory, transitions
 from flint.records.mind import LearnResult, _Mind
-from flint.records.observe import Transition
+from flint.records.observe import Transition, left_by
 from flint.records.rules import Expect, Test, World
 from flint.records.schema import Call, CallSig, FieldType, Param, Ref, Schema, State
 
@@ -225,47 +228,183 @@ def _ids(ids: list[int]) -> str:
 # ------------------------------------------------------------------ thinking
 
 
-def believes(schema: Schema, memory: Memory) -> tuple[World, list[Transition]]:
-    """The rules as learned from everything remembered, and what they were learned from."""
+class Beliefs:
+    """What it thinks with: its rules, and what it did before.
+
+    The same calls from the same start do the same again, so there it goes by what it saw,
+    whatever its rules say. And a call that did more or something else than its rules say does
+    that again when the records beside it look the same; of several such times, the one most like
+    this counts. Only a call that makes a record is left to its rules there.
+
+    `seen` holds the calls of its tries in order; the numbers in `unclear` are those whose
+    effect it couldn't tell, and a try counts up to the first of these. The same calls count as
+    the same up to a new record with a number nobody could foresee: the next time it gets another
+    one."""
+
+    def __init__(self, world: World, start: State, seen: Iterable[Transition] = (), unclear: Container[int] = ()):
+        self.world, self.start, self.seen = world, start, tuple(seen)
+        self._did: dict[tuple[Call, ...], tuple[int, State]] = {}
+        times: dict[Call, list[tuple[Transition, State]]] = {}
+        way: tuple[Call, ...] = ()
+        clear, same, at = True, False, None
+        for k, t in enumerate(self.seen):
+            if t.try_n != at:
+                way, clear, same, at = (), True, t.before == start, t.try_n
+            way += (t.call,)
+            clear = clear and k not in unclear
+            if not clear:
+                continue
+            after = left_by(t)
+            new = _new_records(t.before, after)
+            same = same and _next_numbers(t.before, new)
+            if same:
+                self._did[way] = (t.code, after)
+            if not new:
+                times.setdefault(t.call, []).append((t, after))
+        # the calls that did more or something else than its rules say: every time, the last one first
+        self._odd = {call: [t for t, _ in reversed(ts)] for call, ts in times.items()
+                     if any((t.code, after) != self._by_rules(call, t.before) for t, after in ts)}
+
+    def after(self, way: tuple[Call, ...], state: State) -> tuple[int, State]:
+        """The code that the last call of `way` gives, and the situation it leaves; `state` is the
+        one before it."""
+        return self._saw(way, state) or self._by_rules(way[-1], state)
+
+    def _by_rules(self, call: Call, state: State) -> tuple[int, State]:
+        out, new, _ = step(self.world, state, call)
+        return out.code, new
+
+    def follow(self, calls: Iterable[Call], state: State | None = None,
+               made: tuple[Call, ...] = ()) -> Iterator[tuple[Call, int, State, State]]:
+        """Each call with its code and the situations before and after it: from the start, or from
+        `state` when `made` were made already."""
+        state = self.start if state is None else state
+        for call in calls:
+            made += (call,)
+            code, new = self.after(made, state)
+            yield call, code, state, new
+            state = new
+
+    def foresaw(self, way: tuple[Call, ...], t: Transition) -> bool:
+        """Whether the last call of `way` did what this expects of it."""
+        saw = self._saw(way, t.before)
+        return saw == (t.code, left_by(t)) if saw else predicts(self.world, t)
+
+    def _saw(self, way: tuple[Call, ...], state: State) -> tuple[int, State] | None:
+        """The code and the situation after the last call of `way`, if it goes by what it saw."""
+        did, call = self._did.get(way), way[-1]
+        if did or call not in self._odd:
+            return did
+        beside = _beside(call, state, self.world.schema)
+        alike = [t for t in self._odd[call] if all(
+            t.before.get(typ, {}).get(rid) == state.get(typ, {}).get(rid) for typ, rid in beside | _read(t))]
+        if not alike:
+            return None
+        t = min(alike, key=lambda t: _apart(t.before, state))  # of several, the last time
+        after = left_by(replace(t, before=state))
+        return t.code, {typ: state[typ] if state.get(typ) == recs else recs for typ, recs in after.items()}
+
+
+def _beside(call: Call, state: State, schema: Schema) -> set[Ref]:
+    """The records a rule of the call could look at: those it names, its caller's, and the ones
+    they point at."""
+    args = dict(call.args)
+    own = [(p.type, args[p.name]) for p in schema.call(call.name).params if p.kind == "record"]
+    own += [("user", call.caller)] if call.caller is not None else []
+    return {*own, *((f.target, rec[f.name]) for typ, rid in own if (rec := state.get(typ, {}).get(rid))
+                    for f in schema.record(typ).fields if f.kind == "ref" and rec.get(f.name) is not None)}
+
+
+def _read(t: Transition) -> set[Ref]:
+    """The records read back after the call."""
+    return t.touched | {(typ, rid) for typ, recs in t.aside.items() for rid in recs}
+
+
+def _apart(a: State, b: State) -> int:
+    """How many records are different, or there in only one of the two."""
+    return sum(a.get(typ, {}).get(rid) != b.get(typ, {}).get(rid)
+               for typ in {*a, *b} for rid in {*a.get(typ, {}), *b.get(typ, {})})
+
+
+def _new_records(before: State, after: State) -> dict[str, list[int]]:
+    """The numbers of the new records, by type."""
+    new = {typ: sorted(recs.keys() - before.get(typ, {}).keys()) for typ, recs in after.items()}
+    return {typ: rids for typ, rids in new.items() if rids}
+
+
+def _next_numbers(before: State, new: dict[str, list[int]]) -> bool:
+    """Whether the new records have the numbers that come next."""
+    tops = {typ: max(before.get(typ, {}), default=0) for typ in new}
+    return all(rids == list(range(tops[typ] + 1, tops[typ] + 1 + len(rids))) for typ, rids in new.items())
+
+
+def believes(schema: Schema, memory: Memory) -> Beliefs:
+    """What it thinks with after everything it remembers."""
     seen = transitions(memory)
-    return World(schema, tuple(learn_call(sig, seen, schema).rules for sig in schema.calls)), seen
+    return Beliefs(World(schema, tuple(learn_call(sig, seen, schema).rules for sig in schema.calls)),
+                   memory.start, seen)
 
 
-def think(world: World, start: State, goal: Goal, dom: Domain | None = None, only: Iterable[Ref] | None = None,
+class _Situations:
+    """Numbers situations as they come up. The same records with the same values are the same
+    situation, in whatever order they were read."""
+
+    def __init__(self) -> None:
+        self._ids: dict[frozenset, int] = {}
+        self._parts: dict[frozenset, int] = {}
+        self._known: dict[int, tuple[dict, int]] = {}  # a part's id -> the part (kept alive), its number
+
+    def number(self, state: State) -> int:
+        key = frozenset((typ, self._part(recs)) for typ, recs in state.items() if recs)
+        return self._ids.setdefault(key, len(self._ids))
+
+    def _part(self, part: dict) -> int:
+        """The number of one record, or of all records of a type. A step shares those it leaves
+        alone, so most were numbered before."""
+        known = self._known.get(id(part))
+        if known is None:
+            key = frozenset((k, self._part(v) if isinstance(v, dict) else v) for k, v in part.items())
+            known = self._known[id(part)] = (part, self._parts.setdefault(key, len(self._parts)))
+        return known[1]
+
+
+def think(beliefs: Beliefs, goal: Goal, only: Iterable[Ref] | None = None,
           steps: int = STEPS, most: int = THOUGHTS, failed: Iterable[tuple[Call, ...]] = (),
           note: Callable | None = None) -> Thoughts:
-    """The shortest way from `start` to the goal in the learned rules, at most `steps` calls
+    """The shortest way from the start to the goal by what it believes, at most `steps` calls
     long, found within `most` imagined calls.
 
     With `only`, the calls name just those records, the goal's own and any made on the way.
     `failed` holds the ways that went differently for real: none is taken again, nor any that
     begins like one. `note` hears of every thought: the number of the situation it starts from,
     the call, the code it expects, the number of the situation that leaves, and both situations."""
+    start, world, schema = beliefs.start, beliefs.world, beliefs.world.schema
     if goal.holds(start):
         return Thoughts("already")
-    schema = world.schema
-    dom = dom or domain(schema, [], world, start)
+    dom = domain(schema, beliefs.seen, world, start=start)
     may = {sig.name for sig in schema.calls if only is None or any(p.kind == "record" for p in sig.params)}
     kept = None if only is None else goal.records | set(only)
     skip = {(typ, rid) for typ, recs in start.items() for rid in recs if kept is not None and (typ, rid) not in kept}
     failed = set(failed)
-    situations = Planning(world, dom)
+    situations = _Situations()
     came: dict[int, tuple[Call, ...]] = {situations.number(start): ()}  # a situation -> the first way to it
     layer, imagined = [(0, start)], 0
     for deep in range(1, steps + 1):
         after = []
         for n, state in layer:
             for call in _moves(world, _without(state, skip), _with_numbers(dom, goal, state)):
-                out, new, _ = step(world, state, call)
-                if new is state or call.name not in may:
+                if call.name not in may:
+                    continue
+                way = came[n] + (call,)
+                code, new = beliefs.after(way, state)
+                if new is state:
                     continue
                 if imagined == most:
                     return Thoughts("none" if deep > 1 else "unsure", (), deep - 1, imagined)
                 imagined += 1
                 to = situations.number(new)
                 if note:
-                    note(n, call, out.code, to, state, new)
-                way = came[n] + (call,)
+                    note(n, call, code, to, state, new)
                 if to in came or way in failed:
                     continue
                 if goal.holds(new):
@@ -322,9 +461,9 @@ def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects
     `max_calls` calls (calls plus reads) and TRIES tries. When it is done, the system is left as
     it is, with the goal reached.
 
-    `tell` hears what happens, in order: ("start", the state), ("thoughts", (Thoughts, the rules
-    they came from)) and ("try", (the way, its transitions, whether that got there)). `note` is
-    that of `think`."""
+    `tell` hears what happens, in order: ("start", the state), ("thoughts", (Thoughts, the
+    Beliefs they came from)) and ("try", (the way, its transitions, whether that got there)).
+    `note` is that of `think`."""
     mind = _Mind(adapter, schema, expects, seed, max_calls, say, None, None, None)
     mind.recall(memory)
     knew = mind.world
@@ -338,9 +477,9 @@ def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects
     thoughts, way, answer, why, tries = Thoughts("unsure"), (), "unsure", "", 0
     try:
         while True:
-            dom = domain(schema, mind.transitions, mind.world, start=mind.start)
-            thoughts = think(mind.world, mind.start, goal, dom, only, steps, most, _wrong(mind.world, failed), note)
-            tell("thoughts", (thoughts, mind.world))
+            beliefs = _now(mind)
+            thoughts = think(beliefs, goal, only, steps, most, _wrong(beliefs, failed), note)
+            tell("thoughts", (thoughts, beliefs))
             if thoughts.answer != "way":
                 answer, why = thoughts.answer, thoughts.why
                 break
@@ -354,8 +493,12 @@ def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects
                 there[0] = goal.holds(_as_it_is(goal, mind, schema))
                 return there[0]
 
-            tr, _ = mind.run_try(list(thoughts.way), reached=reached,
-                                 whole=lambda state, left: goal.holds(_imagine(mind.world, state, left)))
+            def still_gets_there(state: State, left: list[Call]) -> bool:
+                for *_, state in _now(mind).follow(left, state, tuple(mind.tries[-1].calls)):
+                    pass
+                return goal.holds(state)
+
+            tr, _ = mind.run_try(list(thoughts.way), reached=reached, whole=still_gets_there)
             seen = mind.transitions[first:]
             tell("try", (thoughts.way, seen, there[0]))
             if there[0]:
@@ -377,16 +520,15 @@ def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects
     return Pursuit(answer, thoughts, way, why, tries, learned, mind.start == memory.start, mind.result(False))
 
 
-def _wrong(world: World, failed: list) -> set[tuple[Call, ...]]:
-    """The ways not to take again: those made to their end, and the beginnings that the rules,
-    after all that was learned, still get wrong."""
-    return {way for way, seen, whole in failed if whole or not all(predicts(world, t) for t in seen)}
+def _now(mind: _Mind) -> Beliefs:
+    return Beliefs(mind.world, mind.start, mind.transitions, mind.cut)
 
 
-def _imagine(world: World, state: State, calls: list[Call]) -> State:
-    for c in calls:
-        _, state, _ = step(world, state, c)
-    return state
+def _wrong(beliefs: Beliefs, failed: list) -> set[tuple[Call, ...]]:
+    """The ways not to take again: those made to their end, and the beginnings that it, after all
+    that was learned, still gets wrong."""
+    return {way for way, seen, whole in failed
+            if whole or not all(beliefs.foresaw(way[:k], t) for k, t in enumerate(seen, 1))}
 
 
 def _as_it_is(goal: Goal, mind: _Mind, schema: Schema) -> State:

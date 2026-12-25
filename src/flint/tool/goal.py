@@ -1,11 +1,12 @@
 """`flint goal`: say what should be true, and Flint thinks of a way and does it.
 
-It needs a folder where `flint learn` has run. Thinking happens in the rules
-learned from the evidence there; with `--think` that is all, and nothing is
-sent anywhere. Otherwise the way is made for real, as `flint learn` makes its
-tries: within `--max-calls`, on hosts it may experiment on, each try from a
-reset. What it tried joins the evidence, and when that changed what it
-believes, `behaviour.flint` is written again. Nothing goes to the hosted memory.
+It needs a folder where `flint learn` has run. It thinks with the evidence
+there: with the rules learned from it, and with what the same calls did before.
+With `--think` that is all, and nothing is sent anywhere. Otherwise the way is
+made for real, as `flint learn` makes its tries: within `--max-calls`, on hosts
+it may experiment on, each try from a reset. What it tried joins the evidence,
+and when that changed what it believes, `behaviour.flint` is written again.
+Nothing goes to the hosted memory.
 """
 
 from __future__ import annotations
@@ -17,9 +18,8 @@ from datetime import date
 from pathlib import Path
 
 from flint.adapters.base import AdapterError
-from flint.records.engine import step
-from flint.records.experiment import domain
 from flint.records.goal import (
+    Beliefs,
     Goal,
     Pursuit,
     Thoughts,
@@ -33,7 +33,7 @@ from flint.records.goal import (
 from flint.records.lang import format_case
 from flint.records.memory import Memory, fingerprint, read_memory
 from flint.records.mind import LearnResult, Surprise, _word
-from flint.records.rules import World
+from flint.records.observe import Transition, left_by
 from flint.records.schema import Call, Schema, State
 from flint.tool.commands import EVIDENCE_NAME, RULES_NAME, _folder, _need, _service, call_text
 from flint.tool.rulesfile import (
@@ -83,35 +83,33 @@ def _remembered(folder: Path, schema: Schema) -> Memory:
 
 def _only_think(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Out) -> int:
     goal.check(memory.start, only)
-    world, seen = believes(schema, memory)
+    beliefs = believes(schema, memory)
     out.line(start=memory.start)
-    t = think(world, memory.start, goal, domain(schema, seen, world, start=memory.start), only,
-              args.steps, args.thoughts, note=out.thought)
+    t = think(beliefs, goal, only, args.steps, args.thoughts, note=out.thought)
     out.came_to(t)
     if t.answer == "way":
         print(f"It imagined {_count(t.imagined, 'call')}. It would do this:")
-        print("\n".join(_plan(world, memory.start, t.way)))
+        print("\n".join(_plan(beliefs, t.way)))
         print("Nothing was done: that was a thought. Without --think it does it.")
         return 0
-    return _end(t.answer, t.why, t, args, not_seen_to_work(schema, seen, goal, only))
+    return _end(t.answer, t.why, t, args, not_seen_to_work(schema, beliefs.seen, goal, only))
 
 
 def _go(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Out, config, expects, adapter) -> int:
-    now: dict = {}  # the start, and the rules it last thought with
+    now: dict = {}  # what it last thought with
 
     def tell(kind: str, what) -> None:
         if kind == "start":
-            now["start"] = what
             out.line(start=what)
         elif kind == "thoughts":
-            thoughts, now["world"] = what
+            thoughts, now["beliefs"] = what
             out.came_to(thoughts)
             if thoughts.answer == "way":
                 print(f"It imagined {_count(thoughts.imagined, 'call')} and found a way:", flush=True)
-                print("\n".join(_plan(now["world"], now["start"], thoughts.way)), flush=True)
+                print("\n".join(_plan(now["beliefs"], thoughts.way)), flush=True)
         else:
             _, seen, reached = what
-            surprised = out.tried(now["world"], seen)
+            surprised = out.tried(now["beliefs"], seen)
             if not reached:
                 print("That didn't get there. It learned from it and thinks again." if surprised else
                       "It went as expected, yet the app itself says the goal isn't reached. It looks for another way.",
@@ -129,7 +127,7 @@ def _go(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Out, confi
         code = 0
     else:
         code = _end(p.answer, p.why, p.thoughts, args, not_seen_to_work(schema, p.result.transitions, goal, only))
-    old = believes(schema, memory)[0] if p.learned else None
+    old = believes(schema, memory).world if p.learned else None
     for name in p.learned:
         print(f"What it learned about {name}:")
         for case in p.result.world.rules(name).cases:
@@ -241,14 +239,10 @@ def _changes_text(before: State, after: State) -> str:
     return "; ".join(parts) or "nothing changes"
 
 
-def _plan(world: World, start: State, way: tuple[Call, ...]) -> list[str]:
+def _plan(beliefs: Beliefs, way: tuple[Call, ...]) -> list[str]:
     """The way, step by step, with what it expects of each."""
-    lines, state = [], start
-    for n, c in enumerate(way, 1):
-        out, new, _ = step(world, state, c)
-        lines.append(f"  {n}. {call_text(c)} -> {out.code}: {_changes_text(state, new)}")
-        state = new
-    return lines
+    return [f"  {n}. {call_text(call)} -> {code}: {_changes_text(before, after)}"
+            for n, (call, code, before, after) in enumerate(beliefs.follow(way), 1)]
 
 
 def _count(n: int, word: str) -> str:
@@ -284,14 +278,15 @@ class _Out:
                   imagined=t.imagined)
         self.thinking += 1
 
-    def tried(self, world: World, seen) -> bool:
+    def tried(self, beliefs: Beliefs, seen: list[Transition]) -> bool:
         """Write down what each call was expected to do and did. Whether any did something else."""
-        from flint.records.learn import predicts
-        from flint.records.observe import left_by
         self.tries += 1
+        made, surprised = (), False
         for t in seen:
-            out, new, _ = step(world, t.before, t.call)
+            made += (t.call,)
+            code, after = beliefs.after(made, t.before)
+            surprised |= not beliefs.foresaw(made, t)
             self.line(**{"try": self.tries}, call=_call_json(t.call),
-                      expected={"code": out.code, "changes": changes(t.before, new)}, code=t.code,
+                      expected={"code": code, "changes": changes(t.before, after)}, code=t.code,
                       changes=changes(t.before, left_by(t)))
-        return not all(predicts(world, t) for t in seen)
+        return surprised
