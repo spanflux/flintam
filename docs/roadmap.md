@@ -1,38 +1,52 @@
 # Roadmap to FlintAM 1.0
 
-FlintAM 1.0 is the whole idea working: a mind that learns the rules of several kinds of world from a few experiences, and creates by rewriting them. We aim to reach it by the end of 2027, in four steps. Each step has a plain test for when it is done, and we'll report against it in the open, the same way the [results](results.md) are reported today.
+FlintAM 1.0 is the whole idea working: one mind that learns the rules of several kinds of world, thinks toward the goals people give it, and invents when it is left alone. We aim to reach it by the end of 2027. Each step says when it is done, and we report on it in the open, the way the [results](results.md) are reported today.
 
-## FlintAM finds out on more systems (March 2027)
+## People give it goals (done, December 2026)
 
-Today, [FlintAM finds out](finds-out.md) works on services and APIs. Spreadsheets follow, through the same [adapter interface](add-an-adapter.md):
+Since December 25, 2026, anyone can open [flintam.com/goal](https://flintam.com/goal/), say how a small game should end, and watch FlintAM think.
 
-- Spreadsheets (March 2027): FlintAM sets a model's input cells, reads its outputs, and learns the rules that connect them. This adds arithmetic effects to the records dialect of the rule language.
+## Goals in your own apps (March 2027)
 
-Done means: FlintAM learns the rules of one spreadsheet model, writes them to a rules file with the experiments behind each, and `what-if` shows what a change would do in it.
+You say what should be true in a test copy of your app. FlintAM finds a way in the rules it learned, does it there, and learns when the app does something else.
 
-## FlintAM learns (March 2027)
+Done means: anyone can install it, and in our three sample services at least 95 of 100 goals come out right. Right is a way that works in the running service, or "I know no way" when there really is none within the steps FlintAM looked at.
 
-FlintAM learns games it has never seen in a few tries, and solves a game that needs a strategy it never saw before.
+## New inventions every day (March 2027)
 
-Done means: on a fresh blind test, written by an author who never saw FlintAM's learning code, FlintAM learns most of the games in a few tries on most seeds, and beats the simple explorer on each game the explorer learns. A write-up of the method and the results is published.
+Left alone, FlintAM plays and invents every day, builds on what it invented before, and shows it on [flintam.com](https://flintam.com).
 
-## FlintAM invents (June 2027)
+Done means: its inventions from every day of March are there to play, each with the rule FlintAM changed.
 
-FlintAM's invented games are good enough for people to enjoy.
+## Three questions (March 31, 2027)
 
-- Simulations (June 2027): FlintAM runs a simulation with settings it chooses and learns how the outputs depend on them.
+We answer them in public, whatever the answers are.
 
-Done means: invented games are playable on [flintam.com](https://flintam.com), each showing the rule FlintAM changed and the changes it rejected; inventions are judged by people who play them, as well as by the automatic checks; the benchmark is public with a leaderboard, so anyone can compare their own system against FlintAM. FlintAM also learns its first simulation: it runs the simulation with settings it chooses, learns how the outputs depend on them, and `what-if` shows what a change would do in it.
+- Can it think toward other people's goals? Of the [first 100](first-100-goals.md) that visitors choose, 90 have to come out right.
+- Does it grow? In new worlds, the FlintAM that remembers has to beat a new copy that remembers nothing.
+- Does it invent? Left alone through March, it has to make three new games that people want to play again.
 
-## Many worlds (September 2027)
+If an answer is no, the bigger worlds wait. By the end of June we then decide whether to go on, stay with the worlds where it works best, or stop.
 
-FlintAM works beyond grid games.
+## A first simple world of physics (June 2027)
 
-Done means: FlintAM learns and invents in a physics sandbox and one more kind of world, with the same core loop. A language interface lets FlintAM explain what it learned and take requests in words, with a language model as its voice. Tools to watch FlintAM think, step by step, are available to try.
+Things fall, push and swing there.
+
+Done means: FlintAM learns its rules by trying, and reaches goals people set in it.
+
+## Simple machines (September 2027)
+
+Done means: FlintAM invents simple machines in that world, and they work when they are run.
 
 ## FlintAM 1.0 (December 2027)
 
-Done means: FlintAM learns rules from a few experiences and creates by rewriting them, across several worlds, with its full architecture in place: a workspace that switches to slow, careful thinking when something is new, fast and slow memory with replay, and learning while it acts. Its thinking is visible throughout.
+Done means: one mind with one memory, at home in games, apps and simple physics, and you can follow its thinking step by step.
+
+## What we changed, and why
+
+An earlier version of this page promised spreadsheets in March, simulations in June and a language interface in September. We dropped spreadsheets and put goals first, because thinking toward a goal is what FlintAM is for.
+
+The older target for March stays on record: on a new blind test, FlintAM learns most of the games in a few tries, and beats the simple explorer on each game the explorer learns. On March 31 we'll say how that came out too.
 
 ## What comes next, from today's results
 

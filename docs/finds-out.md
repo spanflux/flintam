@@ -4,7 +4,7 @@ Give FlintAM anything it can try. It learns the rules, and shows you what a chan
 
 This is the same mind that learns grid games, pointed at a running system instead of a game. FlintAM tries the system in a sandbox, learns its rules, and writes them to a file you can read, `behaviour.flint`, with the experiments behind every rule. Then it imagines: it rewrites its own rules one change at a time to invent tests, and it runs a change you have in mind forward in its model, so you see what else would change before you touch the code. Finding out how the system behaves is the foundation; imagining what a change would do is what you build on it.
 
-Today FlintAM tries services and APIs over HTTP. Spreadsheets and simulations come next (see the [roadmap](roadmap.md)). For developers, the short version is: when your agent would guess, FlintAM finds out.
+Today FlintAM tries services and APIs over HTTP. Goals come next: you say what should be true, and FlintAM finds a way (see the [roadmap](roadmap.md)). For developers, the short version is: when your agent would guess, FlintAM finds out.
 
 ## The first five minutes
 

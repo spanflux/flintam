@@ -179,11 +179,11 @@ FlintAM learns while it plays. When something on screen doesn't match what its r
 
 ## Roadmap
 
-- March 2027, FlintAM finds out on more systems: spreadsheets.
-- March 2027, FlintAM learns: most unseen games in a few tries, and a game that needs a strategy it never saw.
-- June 2027, FlintAM invents: invented games people enjoy, playable on [flintam.com](https://flintam.com), a public benchmark, and its first simulation.
-- September 2027, many worlds: a physics sandbox and one more kind of world, and a language interface.
-- December 2027, FlintAM 1.0: the whole architecture, across several worlds.
+- Done in December 2026: people give FlintAM goals in small games, on [flintam.com/goal](https://flintam.com/goal/).
+- March 2027: goals in your own apps, new inventions every day, and three questions answered in public.
+- June 2027: a first simple world of physics.
+- September 2027: FlintAM invents simple machines there.
+- December 2027, FlintAM 1.0: one mind in games, apps and simple physics.
 
 The [roadmap](https://github.com/spanflux/flintam/blob/main/docs/roadmap.md) says what "done" means for each step.
 

@@ -1,6 +1,6 @@
 # Add an adapter
 
-An adapter is how FlintAM reaches a system it can try. FlintAM learns every world of records through the same small interface: it can reset the system, make a call, read a record back, and list the records of a type. Services and APIs come with the HTTP adapter (see [FlintAM finds out](finds-out.md)). Spreadsheets (March 2027) and simulations (June 2027) are next, through the same interface. If you have another kind of system FlintAM could try, an adapter is the way in.
+An adapter is how FlintAM reaches a system it can try. FlintAM learns every world of records through the same small interface: it can reset the system, make a call, read a record back, and list the records of a type. Services and APIs come with the HTTP adapter (see [FlintAM finds out](finds-out.md)). If you have another kind of system FlintAM could try, an adapter is the way in.
 
 ## The interface
 
@@ -126,7 +126,7 @@ call unlock(door d) as user u
 
 ## What comes next
 
-The spreadsheet adapter will hold a sheet's input cells and output cells as records: a call sets input cells, and the outcome is the output cells read back; reset reloads the file. It needs one new thing in the rule language, arithmetic effects, so that a rule can say a cell is another cell times a rate. The simulation adapter will hold the settings and the measured outputs: a call is "run with these settings". Neither changes the interface above.
+Spreadsheets and simulations would fit the same interface, and nobody is working on them now. A spreadsheet adapter would hold a sheet's input cells and output cells as records: a call sets input cells, and the outcome is the output cells read back; reset reloads the file. It needs one new thing in the rule language, arithmetic effects, so that a rule can say a cell is another cell times a rate. The simulation adapter would hold the settings and the measured outputs: a call is "run with these settings". Neither changes the interface above.
 
 The HTTP adapter (`src/flint/adapters/http.py`) shows what a real adapter adds around the interface: the [sandbox](finds-out.md#the-sandbox), so it only acts where it is allowed to, and a configuration file for what the system's own description can't say. An adapter for any system that can change data should keep the same limits: a reset, an allow list, a budget, and no secrets written to files.
 

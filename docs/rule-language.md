@@ -147,7 +147,7 @@ frame, status = env.step("up")     # playing, level_won, game_won, lost, out_of_
 
 ## The records dialect
 
-The same file format has a second dialect, for worlds made of records instead of grids: services and APIs today, spreadsheets and simulations later. It is the language of `behaviour.flint`, the rules file [FlintAM finds out](finds-out.md) writes, and of the `schema.flint` file you give it. FlintAM learns in it, you read it, and `flint what-if` takes changes written in it.
+The same file format has a second dialect, for worlds made of records instead of grids: services and APIs. It is the language of `behaviour.flint`, the rules file [FlintAM finds out](finds-out.md) writes, and of the `schema.flint` file you give it. FlintAM learns in it, you read it, and `flint what-if` takes changes written in it.
 
 ```
 -- lines starting with two dashes are comments
