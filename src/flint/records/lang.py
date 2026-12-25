@@ -171,10 +171,10 @@ def _build_schema(raw: _Raw) -> Schema:
     return Schema(raw.world[0], tuple(records), tuple(calls))
 
 
-def _scope(schema: Schema, sig: CallSig) -> dict[str, str | None]:
-    """Names usable in a path: record arguments map to their type, others to None."""
-    scope: dict[str, str | None] = {
-        p.name: (p.type if p.kind == "record" else None) for p in sig.params
+def _scope(schema: Schema, sig: CallSig) -> dict[str, str | tuple[str, ...]]:
+    """Names usable in a path: record arguments map to their type, others to the words they can be."""
+    scope: dict[str, str | tuple[str, ...]] = {
+        p.name: (p.type if p.kind == "record" else p.words) for p in sig.params
     }
     if sig.caller:
         scope[sig.caller] = "user"
@@ -186,7 +186,7 @@ def _check_path(schema: Schema, scope: dict, path: Path, line: int) -> None:
     if root not in scope:
         raise RecordsParseError(f"unknown name {root!r}", line)
     typ = scope[root]
-    if len(path) > 1 and typ is None:
+    if len(path) > 1 and not isinstance(typ, str):
         raise RecordsParseError(f"{root} has no fields", line)
     if len(path) > 3:
         raise RecordsParseError(
@@ -203,8 +203,21 @@ def _check_path(schema: Schema, scope: dict, path: Path, line: int) -> None:
             typ = f.target
 
 
-def _value(text: str, scope: dict | None, line: int) -> Value | Path:
+def _words_at(schema: Schema, scope: dict, path: Path) -> tuple[str, ...]:
+    """The words a (checked) path can hold; none for a number, a bool or a record."""
+    at = scope[path[0]]
+    for step in path[1:]:
+        f = schema.record(at).field(step)
+        at = f.target if f.kind == "ref" else f.words
+    return () if isinstance(at, str) else at
+
+
+def _value(text: str, scope: dict | None, line: int, words: tuple[str, ...] = ()) -> Value | Path:
+    """`words` are those of the field or argument the value belongs to: an app can have a word of
+    its own called `none`, `true` or `false`, and there it means that word."""
     t = text.strip()
+    if t in ("none", "true", "false") and t in words:
+        return t
     if re.fullmatch(r"-?\d+", t):
         return int(t)
     if t == "true":
@@ -220,8 +233,8 @@ def _value(text: str, scope: dict | None, line: int) -> Value | Path:
     raise RecordsParseError(f"bad value {t!r}", line)
 
 
-def _checked_value(schema, scope, text, line):
-    v = _value(text, scope, line)
+def _checked_value(schema, scope, text, line, words=()):
+    v = _value(text, scope, line, words)
     if isinstance(v, tuple):
         _check_path(schema, scope, v, line)
     return v
@@ -237,14 +250,15 @@ def _parse_test(schema: Schema, scope: dict, text: str, line: int) -> Test:
     if m:
         left = tuple(m[1].split("."))
         _check_path(schema, scope, left, line)
-        items = frozenset(_value(w, None, line) for w in m[2].split(","))
+        words = _words_at(schema, scope, left)
+        items = frozenset(_value(w, None, line, words) for w in m[2].split(","))
         return Test(left, "in", items)
     m = re.fullmatch(rf"({_PATH})\s*({_OPS})\s*(.+)", text)
     if not m:
         raise RecordsParseError(f"bad test {text!r}", line)
     left = tuple(m[1].split("."))
     _check_path(schema, scope, left, line)
-    return Test(left, m[2], _checked_value(schema, scope, m[3], line))
+    return Test(left, m[2], _checked_value(schema, scope, m[3], line, _words_at(schema, scope, left)))
 
 
 def _parse_tests(schema, scope, text, line) -> tuple[Test, ...]:
@@ -256,7 +270,7 @@ def _parse_tests(schema, scope, text, line) -> tuple[Test, ...]:
 
 def _parse_effect(schema, scope, text, line) -> Effect:
     if m := re.fullmatch(rf"delete\s+({_NAME})", text):
-        if scope.get(m[1]) is None or m[1] not in scope:
+        if not isinstance(scope.get(m[1]), str):
             raise RecordsParseError(f"delete needs a record argument, not {m[1]}", line)
         return Effect("delete", (m[1],))
     if m := re.fullmatch(rf"new\s+({_NAME})\s*\((.*)\)", text):
@@ -266,24 +280,26 @@ def _parse_effect(schema, scope, text, line) -> Effect:
             raise RecordsParseError(f"unknown record type {m[1]}", line) from None
         fields = []
         for part in _split_top(m[2]) if m[2].strip() else []:
-            fm = re.fullmatch(rf"({_NAME})\s*=\s*(.+)", part)
+            fm = re.fullmatch(rf"({_NAME})(?:\s*=\s*(.+)|\s+is none)", part)
             if not fm:
                 raise RecordsParseError(f"bad field setting {part!r}", line)
             try:
-                rec.field(fm[1])
+                words = rec.field(fm[1]).words
             except KeyError:
                 raise RecordsParseError(f"{rec.name} has no field {fm[1]!r}", line) from None
-            fields.append((fm[1], _checked_value(schema, scope, fm[2], line)))
+            fields.append((fm[1], _checked_value(schema, scope, fm[2], line, words) if fm[2] else None))
         return Effect("new", type=rec.name, fields=tuple(fields))
-    m = re.fullmatch(rf"({_PATH})\s*(\+=|-=|=)\s*(.+)", text)
+    m = re.fullmatch(rf"({_PATH})(?:\s*(\+=|-=|=)\s*(.+)|\s+is none)", text)
     if not m:
         raise RecordsParseError(f"bad effect {text!r}", line)
     target = tuple(m[1].split("."))
     if len(target) < 2:
         raise RecordsParseError(f"{m[1]} is not a field", line)
     _check_path(schema, scope, target, line)
+    if not m[2]:
+        return Effect("set", target, None)
     kind = {"=": "set", "+=": "add", "-=": "sub"}[m[2]]
-    return Effect(kind, target, _checked_value(schema, scope, m[3], line))
+    return Effect(kind, target, _checked_value(schema, scope, m[3], line, _words_at(schema, scope, target)))
 
 
 def _parse_case(schema, scope, line_text, no) -> Case:
@@ -377,14 +393,21 @@ def format_tests(tests: tuple[Test, ...]) -> str:
     return " and ".join(_fmt_test(t) for t in tests)
 
 
-def _fmt_effect(e: Effect) -> str:
+def _fmt_effect(e: Effect, schema: Schema | None = None, scope: dict | None = None) -> str:
+    """With the schema and the call's names, emptying a field whose own words include `none` is
+    written `is none`, since `= none` there sets the word."""
     if e.kind == "delete":
         return f"delete {e.target[0]}"
     if e.kind == "new":
-        inner = ", ".join(f"{k}={_fmt_value(v)}" for k, v in e.fields)
+        words = {f.name: f.words for f in schema.record(e.type).fields} if schema else {}
+        inner = ", ".join(f"{k} is none" if v is None and "none" in words.get(k, ()) else f"{k}={_fmt_value(v)}"
+                          for k, v in e.fields)
         return f"new {e.type}({inner})"
+    target = ".".join(e.target)
+    if schema and e.kind == "set" and e.value is None and "none" in _words_at(schema, scope, e.target):
+        return f"{target} is none"
     op = {"set": "=", "add": "+=", "sub": "-="}[e.kind]
-    return f"{'.'.join(e.target)} {op} {_fmt_value(e.value)}"
+    return f"{target} {op} {_fmt_value(e.value)}"
 
 
 def format_effect(e: Effect) -> str:
@@ -396,8 +419,8 @@ def _fmt_condition(case: Case) -> str:
     return "case " + " and ".join(_fmt_test(t) for t in case.tests) if case.tests else "else"
 
 
-def _fmt_outcome(case: Case) -> str:
-    return ", ".join([str(case.code)] + [_fmt_effect(e) for e in case.effects])
+def _fmt_outcome(case: Case, schema: Schema | None = None, scope: dict | None = None) -> str:
+    return ", ".join([str(case.code)] + [_fmt_effect(e, schema, scope) for e in case.effects])
 
 
 def format_case(case: Case) -> str:
@@ -457,10 +480,11 @@ def format_world(
     lines += _schema_lines(world.schema)
     for rules in world.calls:
         lines += ["", _fmt_header(rules.sig)]
+        scope = _scope(world.schema, rules.sig)
         conds = [_fmt_condition(c) for c in rules.cases]
         width = max(len(c) for c in conds)
         for i, (case, cond) in enumerate(zip(rules.cases, conds)):
-            lines.append(f"  {cond.ljust(width)} -> {_fmt_outcome(case)}")
+            lines.append(f"  {cond.ljust(width)} -> {_fmt_outcome(case, world.schema, scope)}")
             lines += [f"      -- {n}" for n in notes.get((rules.sig.name, i), [])]
     if world.expects:
         lines.append("")

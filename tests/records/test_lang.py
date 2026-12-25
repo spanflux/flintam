@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,49 @@ call drop(item i) as user u
     assert cases[1].tests == (Test(("i", "next"), "notnone"),)
     assert cases[1].effects[1] == Effect("set", ("i", "next"), None)
     assert parse(format_world(world)) == world
+
+
+OWN_NONE = """world w
+record user
+  role {a, b}
+record order
+  paid {none, part, full}
+  open {true, false, maybe}
+  next -> order
+call pay(order o, {none, part, full} how) as user u
+  case o.paid = none and how != none -> 200, o.paid = how
+  case o.paid in {none, part} -> 200, o.paid = none, o.next = none
+  case o.open = true -> 200, new order(paid=none, open=false, next=none)
+  case o.paid is none -> 409
+  else -> 400
+
+expect order.paid != none
+"""
+
+
+def test_a_word_called_none_is_a_word():
+    """An app can have its own word `none`, `true` or `false`; only elsewhere do they mean empty, yes and no."""
+    world = parse(OWN_NONE)
+    first, second, third, fourth, _ = world.rules("pay").cases
+    assert first.tests == (Test(("o", "paid"), "=", "none"), Test(("how",), "!=", "none"))
+    assert second.tests == (Test(("o", "paid"), "in", frozenset({"none", "part"})),)
+    assert second.effects == (Effect("set", ("o", "paid"), "none"), Effect("set", ("o", "next"), None))
+    assert third.tests == (Test(("o", "open"), "=", "true"),)
+    assert dict(third.effects[0].fields) == {"paid": "none", "open": "false", "next": None}
+    assert fourth.tests == (Test(("o", "paid"), "none"),)
+    assert world.expects[0].tests == (Test(("order", "paid"), "!=", "none"),)
+    assert parse(format_world(world)) == world
+
+
+def test_a_field_with_the_word_none_can_be_emptied_too():
+    world = parse(OWN_NONE)
+    emptied = (Effect("set", ("o", "paid"), None), Effect("set", ("o", "next"), None),
+               Effect("new", type="order", fields=(("paid", None), ("open", "true"), ("next", None))))
+    pay = world.rules("pay")
+    world = replace(world, calls=(replace(pay, cases=pay.cases[:-1] + (Case((), 200, emptied),)),))
+    text = format_world(world)
+    assert "-> 200, o.paid is none, o.next = none, new order(paid is none, open=true, next=none)" in text
+    assert parse(text) == world
 
 
 def test_round_trip():
