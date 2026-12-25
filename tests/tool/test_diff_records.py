@@ -273,6 +273,24 @@ class Exporting(MemoryAdapter):
         return super().read(ref)
 
 
+class Unmoved(MemoryAdapter):
+    """Refuses a call in the same second as the one before: it writes the time
+    in whole seconds, and nothing else would change. Each call takes 0.3."""
+
+    def __init__(self, world, start, clock):
+        super().__init__(world, start)
+        self.clock, self.last = clock, None
+
+    def reset(self):
+        super().reset()
+        self.last = None
+
+    def call(self, c):
+        self.clock.append(0.3)
+        before, self.last = self.last, int(sum(self.clock))
+        return Outcome(400, None, None) if self.last == before else super().call(c)
+
+
 class Refusing(MemoryAdapter):
     """Answers a read with `code` when `refuses` says so of the record."""
 
@@ -392,7 +410,8 @@ def test_a_word_that_is_another_one_on_every_run_is_a_change(tmp_path):
     text = SHOP.replace("  price int\n", "  price int\n  colour {red, green, blue, black}\n")
     world, start = parse(text), {**START, "product": {1: START["product"][1] | {"colour": "red"}}}
     result, tries = recorded(MemoryAdapter(world, start), world, tmp_path)
-    r = diff(Coloured(world, start, itertools.cycle(["green", "blue", "black"])), result.world, tries, world.schema)
+    colours = itertools.chain(["green"], itertools.cycle(["blue", "black"]))  # never again as at the start
+    r = diff(Coloured(world, start, colours), result.world, tries, world.schema)
     assert not r.same and r.moving == []
     assert {(ch.type, ch.field, ch.was) for _, ch, _ in r.records} == {("product", "colour", "red")}
 
@@ -570,7 +589,7 @@ def test_what_was_found_before_the_service_stopped_is_told(shop):
     first = next(i for i, t in enumerate(tries) if any(c.name == "cancel" for c in t.calls)
                  and not matches(t, replay(MemoryAdapter(parse(KEEPS_STOCK), START), t)))
     service = StopsAfter(parse(KEEPS_STOCK), START)
-    service.left = sum(len(t.calls) for t in tries[:first + 1]) + len(tries[first].calls)  # that one is made twice
+    service.left = sum(len(t.calls) for t in tries[:first + 1]) + 2 * len(tries[first].calls)  # made three times
     r = diff(service, result.world, tries, world.schema)
     assert r.stopped == "no answer from the service" and r.compared == first + 1
     assert r.mismatched == [tries[first].n] and {name for name, _, _ in r.records} == {"cancel"}
@@ -640,6 +659,21 @@ def test_a_service_that_refuses_the_same_call_twice_in_a_second_has_not_changed(
     monkeypatch.setattr("time.sleep", clock.append)
     r = diff(fast, result.world, tries, world.schema)
     assert r.same and r.slow == refused  # and the report can say which they were
+
+
+def test_a_service_that_refuses_a_call_in_the_same_second_has_not_changed(tmp_path, monkeypatch):
+    """One run can go on into the next second by chance, and a slow one always does."""
+    clock, start = [], {"user": {1: {"role": "member"}}, "export": {}}
+    service = Unmoved(parse(EXPORTS), start, clock)
+    t, = made(service, tmp_path, [call("start"), call("star", e=1)])
+    assert [o.code for o in t.outcomes] == [201, 400]
+    monkeypatch.setattr("flint.tool.replay.PAUSE", 2)
+    monkeypatch.setattr("time.sleep", clock.append)
+    again = Replays(service)
+    clock[:] = [0.6]  # the next second begins between the two calls
+    assert not matches(t, replay(service, t))
+    clock[:] = [0.6]
+    assert matches(t, again(t)) and again.slow == []
 
 
 def test_a_change_in_many_tries_costs_the_pause_three_times(shop, monkeypatch):

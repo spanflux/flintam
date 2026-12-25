@@ -15,7 +15,10 @@ changes some other record, or makes one more, matches.
 
 Learning thinks between its calls and replaying doesn't, so a service that
 refuses the same thing twice within a second can answer differently though
-nothing changed. `Replays` makes a try that differs again, slowly.
+nothing changed. `Replays` makes a try that differs again, slowly. Another
+service refuses a call only in the same second as the one before, and one run
+in many goes on into the next second. So a try that differs slowly, too, is
+made once more at once.
 
 Some values are no call's doing: a time, the id of a row the schema leaves
 out, a state that a job in the background changes a moment later. The slow run
@@ -400,8 +403,9 @@ def _moving(known: Known, schema: Schema, once: list[Step], again: list[Step]) -
 
 class Replays:
     """Replays tries. One that differs is made again with a pause before each
-    call, and counts as it went then, unless tries made slowly have shown the
-    same difference already. What turns out to be no call's doing is left out
+    call, and once more without, unless other tries have shown the same
+    difference that way already. When none goes as recorded, it counts as it
+    went slowly. What turns out to be no call's doing is left out
     from then on. `evidence` is all that was recorded, however few of its tries
     are made."""
 
@@ -425,8 +429,11 @@ class Replays:
                 break
         if matches(t, again):
             self.slow.append(t.n)
-        else:
-            self._shown[_difference(again)] += 1
+            return again
+        at_once = replay(self.adapter, t, self.known)
+        if matches(t, at_once):
+            return at_once
+        self._shown[_difference(again)] += 1
         return again
 
     def _stays(self, steps: list[Step]) -> bool:
