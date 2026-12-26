@@ -1,0 +1,2715 @@
+{
+ "services": {
+  "shop": [
+   {
+    "seed": 0,
+    "goals": [
+     {
+      "goal": "coupon 1: uses_left < 2",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "apply_coupon(o=1, c=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "coupon 1: uses_left > 2",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "cancel(o=4) as user#2"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "coupon 2: uses_left < 0",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "apply_coupon(o=1, c=2) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "coupon 2: uses_left > 0",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 1: status = paid",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "pay(o=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 1: status = shipped",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "pay(o=1) as user#1",
+       "ship(o=1) as user#3"
+      ],
+      "tries": 7,
+      "experiments": 6,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 1: status = cancelled",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "cancel(o=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 1: status = refunded",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "pay(o=1) as user#1",
+       "refund(o=1) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 1,
+      "right": true
+     },
+     {
+      "goal": "order 1: items < 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 1: items > 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 2: status = unpaid",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 2: status = shipped",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "ship(o=2) as user#3"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 2: status = cancelled",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 2: status = refunded",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "refund(o=2) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 2: items < 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 2: items > 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 3: status = unpaid",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 3: status = paid",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 3: status = cancelled",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 3: status = refunded",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 21,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 3: items < 2",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 3: items > 2",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 4: status = paid",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "pay(o=4) as user#2"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 4: status = shipped",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "pay(o=4) as user#2",
+       "ship(o=4) as user#3"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 4: status = cancelled",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "cancel(o=4) as user#2"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 4: status = refunded",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "pay(o=4) as user#2",
+       "refund(o=4) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 1,
+      "right": true
+     },
+     {
+      "goal": "order 4: items < 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 4: items > 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "product 1: stock < 5",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "create_order(p=1, qty=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 1: stock > 5",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "cancel(o=4) as user#2"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 1: active = false",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "set_active(p=1, active=false) as user#3"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 2: stock < 2",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "create_order(p=2, qty=1) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 2: stock > 2",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "refund(o=2) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 2: active = false",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "set_active(p=2, active=false) as user#3"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 3: stock < 4",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "set_active(p=3, active=true) as user#3",
+       "create_order(p=3, qty=1) as user#1"
+      ],
+      "tries": 16,
+      "experiments": 14,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 3: stock > 4",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "restock(p=3, n=1) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 3: active = true",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "set_active(p=3, active=true) as user#3"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "user 1: role = staff",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 2: role = staff",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 3: role = customer",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     }
+    ]
+   },
+   {
+    "seed": 1,
+    "goals": [
+     {
+      "goal": "coupon 1: uses_left < 2",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "apply_coupon(o=1, c=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "coupon 1: uses_left > 2",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "cancel(o=4) as user#1"
+      ],
+      "tries": 8,
+      "experiments": 7,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "coupon 2: uses_left < 0",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "apply_coupon(o=1, c=2) as user#1"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "coupon 2: uses_left > 0",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 1: status = paid",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "pay(o=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 1: status = shipped",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "pay(o=1) as user#1",
+       "ship(o=1) as user#3"
+      ],
+      "tries": 4,
+      "experiments": 3,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 1: status = cancelled",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "cancel(o=1) as user#2"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 1: status = refunded",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "pay(o=1) as user#1",
+       "refund(o=1) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 1,
+      "right": true
+     },
+     {
+      "goal": "order 1: items < 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 1: items > 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 2: status = unpaid",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 2: status = shipped",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "ship(o=2) as user#3"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 2: status = cancelled",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 2: status = refunded",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "refund(o=2) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 2: items < 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 2: items > 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 3: status = unpaid",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 3: status = paid",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 21,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 3: status = cancelled",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 3: status = refunded",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 21,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 3: items < 2",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 3: items > 2",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 4: status = paid",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "pay(o=4) as user#2"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 4: status = shipped",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "pay(o=4) as user#2",
+       "ship(o=4) as user#3"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 4: status = cancelled",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "cancel(o=4) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "order 4: status = refunded",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "pay(o=4) as user#2",
+       "refund(o=4) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 1,
+      "right": true
+     },
+     {
+      "goal": "order 4: items < 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "order 4: items > 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "product 1: stock < 5",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "create_order(p=1, qty=2) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 1: stock > 5",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "cancel(o=1) as user#2"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 1: active = false",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "set_active(p=1, active=false) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 2: stock < 2",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "create_order(p=2, qty=3) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 2: stock > 2",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "refund(o=2) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 2: active = false",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "set_active(p=2, active=false) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 3: stock < 4",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "set_active(p=3, active=true) as user#3",
+       "create_order(p=3, qty=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 1,
+      "right": true
+     },
+     {
+      "goal": "product 3: stock > 4",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "restock(p=3, n=1) as user#3"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "product 3: active = true",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "set_active(p=3, active=true) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "user 1: role = staff",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 2: role = staff",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 3: role = customer",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     }
+    ]
+   }
+  ],
+  "booking": [
+   {
+    "seed": 0,
+    "goals": [
+     {
+      "goal": "hold 1: status = pending",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "hold 1: status = waiting",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "hold 1: status = confirmed",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "confirm(h=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "hold 1: status = released",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "release(h=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "hold 2: status = pending",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "hold 2: status = active",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "release(h=1) as user#1",
+       "claim(h=2) as user#2"
+      ],
+      "tries": 8,
+      "experiments": 7,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "hold 2: status = confirmed",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 21,
+      "experiments": 20,
+      "steps": 3,
+      "right": false,
+      "missed": [
+       "release(h=1) as user#1",
+       "claim(h=2) as user#2",
+       "confirm(h=2) as user#2"
+      ]
+     },
+     {
+      "goal": "hold 2: status = released",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "release(h=2) as user#2"
+      ],
+      "tries": 6,
+      "experiments": 5,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "hold 3: status = pending",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "hold 3: status = active",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "hold 3: status = waiting",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "hold 3: status = released",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "cancel_booking(h=3) as user#4"
+      ],
+      "tries": 3,
+      "experiments": 2,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "seat 1: status = free",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "release(h=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "seat 1: status = booked",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "confirm(h=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "seat 2: status = held",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=2) as user#1",
+       "place(h=4) as user#1"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "seat 2: status = booked",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=2) as user#1",
+       "place(h=4) as user#1",
+       "confirm(h=4) as user#1"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 2,
+      "right": true
+     },
+     {
+      "goal": "seat 3: status = free",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "cancel_booking(h=3) as user#4"
+      ],
+      "tries": 3,
+      "experiments": 2,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "seat 3: status = held",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": false,
+      "missed": [
+       "request_hold(s=3) as user#1",
+       "cancel_booking(h=3) as user#4",
+       "place(h=4) as user#1"
+      ]
+     },
+     {
+      "goal": "seat 4: status = held",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=4) as user#1",
+       "place(h=4) as user#1"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "seat 4: status = booked",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=4) as user#1",
+       "place(h=4) as user#1",
+       "confirm(h=4) as user#1"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 2,
+      "right": true
+     },
+     {
+      "goal": "show 1: status = closed",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "close_show(sh=1) as user#4"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "show 1: capacity < 3",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "show 1: capacity > 3",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "show 1: free < 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=2) as user#1",
+       "place(h=4) as user#1"
+      ],
+      "tries": 14,
+      "experiments": 13,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "show 1: free > 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "release(h=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "show 2: status = closed",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "close_show(sh=2) as user#4"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "show 2: capacity < 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "show 2: capacity > 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "show 2: free < 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=4) as user#1",
+       "place(h=4) as user#1"
+      ],
+      "tries": 3,
+      "experiments": 2,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "show 2: free > 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=4) as user#1",
+       "release(h=4) as user#1",
+       "cancel_booking(h=4) as user#4"
+      ],
+      "tries": 19,
+      "experiments": 18,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "user 1: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 2: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 3: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 4: role = member",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     }
+    ]
+   },
+   {
+    "seed": 1,
+    "goals": [
+     {
+      "goal": "hold 1: status = pending",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "hold 1: status = waiting",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "hold 1: status = confirmed",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "confirm(h=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "hold 1: status = released",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "release(h=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "hold 2: status = pending",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "hold 2: status = active",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "release(h=1) as user#1",
+       "claim(h=2) as user#2"
+      ],
+      "tries": 7,
+      "experiments": 6,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "hold 2: status = confirmed",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "release(h=1) as user#1",
+       "claim(h=2) as user#2",
+       "confirm(h=2) as user#2"
+      ],
+      "tries": 7,
+      "experiments": 6,
+      "steps": 2,
+      "right": true
+     },
+     {
+      "goal": "hold 2: status = released",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "release(h=2) as user#2"
+      ],
+      "tries": 5,
+      "experiments": 4,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "hold 3: status = pending",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "hold 3: status = active",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "hold 3: status = waiting",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "hold 3: status = released",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "cancel_booking(h=3) as user#4"
+      ],
+      "tries": 3,
+      "experiments": 2,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "seat 1: status = free",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "release(h=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "seat 1: status = booked",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "confirm(h=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "seat 2: status = held",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=2) as user#1",
+       "place(h=4) as user#1"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "seat 2: status = booked",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=2) as user#1",
+       "place(h=4) as user#1",
+       "confirm(h=4) as user#1"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 2,
+      "right": true
+     },
+     {
+      "goal": "seat 3: status = free",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "cancel_booking(h=3) as user#4"
+      ],
+      "tries": 3,
+      "experiments": 2,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "seat 3: status = held",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": false,
+      "missed": [
+       "request_hold(s=3) as user#1",
+       "cancel_booking(h=3) as user#4",
+       "place(h=4) as user#1"
+      ]
+     },
+     {
+      "goal": "seat 4: status = held",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=4) as user#1",
+       "place(h=4) as user#1"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "seat 4: status = booked",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=4) as user#1",
+       "place(h=4) as user#1",
+       "confirm(h=4) as user#1"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 2,
+      "right": true
+     },
+     {
+      "goal": "show 1: status = closed",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "close_show(sh=1) as user#4"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "show 1: capacity < 3",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "show 1: capacity > 3",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "show 1: free < 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=2) as user#1",
+       "place(h=4) as user#1"
+      ],
+      "tries": 12,
+      "experiments": 11,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "show 1: free > 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "release(h=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "show 2: status = closed",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "close_show(sh=2) as user#4"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "show 2: capacity < 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "show 2: capacity > 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "show 2: free < 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=4) as user#1",
+       "place(h=4) as user#1"
+      ],
+      "tries": 3,
+      "experiments": 2,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "show 2: free > 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "request_hold(s=4) as user#1",
+       "release(h=4) as user#1",
+       "cancel_booking(h=4) as user#4"
+      ],
+      "tries": 19,
+      "experiments": 18,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "user 1: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 2: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 3: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 4: role = member",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     }
+    ]
+   }
+  ],
+  "workspace": [
+   {
+    "seed": 0,
+    "goals": [
+     {
+      "goal": "invitation 1: status = accepted",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "accept(i=1) as user#3"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "invitation 1: status = declined",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "decline(i=1) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "invitation 1: status = revoked",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "revoke(i=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "invitation 1: role = editor",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 2: status = pending",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 2: status = declined",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 2: status = revoked",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 2: role = editor",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 3: status = accepted",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "accept(i=3) as user#4"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "invitation 3: status = declined",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "decline(i=3) as user#4"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "invitation 3: status = revoked",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "revoke(i=3) as user#2"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "invitation 3: role = viewer",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 4: status = pending",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 4: status = accepted",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 4: status = declined",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 4: role = viewer",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "membership 1: status = removed",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "remove_member(m=1) as user#2"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "membership 1: role = viewer",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "change_role(m=1, role=viewer) as user#1"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "membership 2: status = removed",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "change_role(m=2, role=editor) as user#1",
+       "remove_member(m=2) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 1,
+      "right": true
+     },
+     {
+      "goal": "membership 2: role = editor",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "change_role(m=2, role=editor) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 1: status = archived",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "archive(p=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 1: limit < 3",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "project 1: limit > 3",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "project 1: seats < 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "invite(p=1, v=5, role=viewer) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 1: seats > 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "remove_member(m=1) as user#2"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 2: status = archived",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "archive(p=2) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 2: limit < 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "project 2: limit > 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "project 2: seats < 0",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "invite(p=2, v=5, role=viewer) as user#5"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 2: seats > 0",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "change_role(m=2, role=editor) as user#1",
+       "remove_member(m=2) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 1,
+      "right": true
+     },
+     {
+      "goal": "project 3: status = archived",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "archive(p=3) as user#5"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 3: limit < 2",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "project 3: limit > 2",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "project 3: seats < 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "invite(p=3, v=1, role=viewer) as user#5"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 3: seats > 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "decline(i=3) as user#4"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "user 1: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 2: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 3: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 4: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 5: role = member",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     }
+    ]
+   },
+   {
+    "seed": 1,
+    "goals": [
+     {
+      "goal": "invitation 1: status = accepted",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "accept(i=1) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "invitation 1: status = declined",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "decline(i=1) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "invitation 1: status = revoked",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "revoke(i=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "invitation 1: role = editor",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 2: status = pending",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 2: status = declined",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 2: status = revoked",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 2: role = editor",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 3: status = accepted",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "accept(i=3) as user#4"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "invitation 3: status = declined",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "decline(i=3) as user#4"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "invitation 3: status = revoked",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "revoke(i=3) as user#2"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "invitation 3: role = viewer",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 4: status = pending",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 4: status = accepted",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 21,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 4: status = declined",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "invitation 4: role = viewer",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "membership 1: status = removed",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "remove_member(m=1) as user#5"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "membership 1: role = viewer",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "change_role(m=1, role=viewer) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "membership 2: status = removed",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "remove_member(m=2) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "membership 2: role = editor",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "change_role(m=2, role=editor) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 1: status = archived",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "archive(p=1) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 1: limit < 3",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "project 1: limit > 3",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 3,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "project 1: seats < 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "invite(p=1, v=2, role=viewer) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 1: seats > 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "remove_member(m=1) as user#5"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 2: status = archived",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "archive(p=2) as user#1"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 2: limit < 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "project 2: limit > 1",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "project 2: seats < 0",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "invite(p=2, v=2, role=viewer) as user#5"
+      ],
+      "tries": 9,
+      "experiments": 7,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 2: seats > 0",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "remove_member(m=2) as user#3"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 3: status = archived",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "archive(p=3) as user#2"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 3: limit < 2",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "project 3: limit > 2",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "project 3: seats < 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "invite(p=3, v=1, role=viewer) as user#2"
+      ],
+      "tries": 2,
+      "experiments": 1,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "project 3: seats > 1",
+      "answer": "done",
+      "why": "",
+      "way": [
+       "decline(i=3) as user#4"
+      ],
+      "tries": 1,
+      "experiments": 0,
+      "steps": 0,
+      "right": true
+     },
+     {
+      "goal": "user 1: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 2: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 3: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 4: role = admin",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     },
+     {
+      "goal": "user 5: role = member",
+      "answer": "none",
+      "why": "",
+      "way": [],
+      "tries": 20,
+      "experiments": 20,
+      "steps": 2,
+      "right": true,
+      "missed": null
+     }
+    ]
+   }
+  ]
+ }
+}

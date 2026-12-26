@@ -4,7 +4,7 @@ Give FlintAM anything it can try. It learns the rules, and shows you what a chan
 
 This is the same mind that learns grid games, pointed at a running system instead of a game. FlintAM tries the system in a sandbox, learns its rules, and writes them to a file you can read, `behaviour.flint`, with the experiments behind every rule. Then it imagines: it rewrites its own rules one change at a time to invent tests, and it runs a change you have in mind forward in its model, so you see what else would change before you touch the code. Finding out how the system behaves is the foundation; imagining what a change would do is what you build on it.
 
-Today FlintAM tries services and APIs over HTTP. Goals come next: you say what should be true, and FlintAM finds a way (see the [roadmap](roadmap.md)). For developers, the short version is: when your agent would guess, FlintAM finds out.
+FlintAM tries services and APIs over HTTP. Say what should be true in one it has learned, and it finds a way and does it. What comes next is on the [roadmap](roadmap.md). For developers, the short version is: when your agent would guess, FlintAM finds out.
 
 ## The first five minutes
 
@@ -104,7 +104,26 @@ With this change, in the model (nothing was sent to the system):
                 e.g. cancel(o=3) as user#1
 ```
 
-That ran in FlintAM's learned model, not against the shop. When you're done, stop the shop with Ctrl-C.
+That ran in FlintAM's learned model, not against the shop. Now give FlintAM a goal there. Say what should be true, and it thinks of a way and does it for real:
+
+```bash
+uv run flint goal "order 1: status = refunded"
+```
+
+```
+Goal: order 1: status = refunded
+Recalled 335 calls in 193 tries from memory.
+Read the start: 12 records.
+It imagined 4,885 calls and found a way:
+  1. pay(o=1) as user#1 -> 200: order 1: status unpaid -> paid
+  2. refund(o=1) as user#3 -> 200: order 1: status paid -> refunded; product 1: stock 5 -> 6
+Guess: pay -> 200. Trying pay on order#1 (status=unpaid) as user#1... 200, as guessed.
+Guess: refund -> 200. Trying refund on order#1 (status=paid) as user#3... 200, as guessed.
+Done after 1 try. The app itself says so: order 1: status = refunded.
+Try 194 is in behaviour.evidence.jsonl now; the rules stay as they were.
+```
+
+Nobody told FlintAM that the customer pays and staff refund. It worked that out while learning. When you're done, stop the shop with Ctrl-C.
 
 ## How FlintAM learns a system
 
@@ -159,7 +178,9 @@ With no try number it reruns every try and every invented test.
 
 `flint what-if "<change>"` imagines a change. Give it one case, as in `"cancel: case o.status = shipped -> 200, o.status = cancelled"`, a whole call block, or `--rules FILE` for an edited copy of `behaviour.flint`. It runs the old and the new rules side by side over every recorded try and over every sequence of calls from the start, up to `--depth` calls (4 by default; 3 is much faster; it says so when the search was cut short), and lists what changes: answers that differ, field values that become reachable or unreachable, and `expect` lines that now break or hold, each with the shortest example. It makes no calls to the system.
 
-`flint diff` is for continuous integration. It replays the evidence against the system as it is now, and reads back the same records. A try that differs is made once more, slowly, because some systems refuse the same step twice within a second. If every answer and every record matches, the rules stand. Where something differs, it relearns only the calls involved, prints each changed rule, before and after, and each changed record, with the try that shows it, and exits with an error. It sees only what FlintAM read while learning. So it doesn't see a call that starts to change a record it doesn't name, an order made twice, or a refused call that changes something anyway. What is different each time is left out, such as a time, or a status that a background job sets, and the report names it. A field that changes with the day, or that a background job sets much sooner or later than before, can show up as a change: take it out of `schema.flint` and run `flint learn` again. `flint diff --accept` rewrites `behaviour.flint` with the new rules.
+`flint goal "<what should be true>"` goes after a goal. Write a record with its number, then one or more conditions, as in `"order 3: status = refunded and items < 2"`. Several goals, each in its own quotes, must all be true at once. FlintAM looks up to three calls ahead (`--steps`), prints the shortest way it knows and does it, starting from a reset. It is done only when the system itself says that the goal is reached, and then it leaves the system that way. When a call does something else than expected, FlintAM learns from it and thinks again. When a call does something else than the same call did before, the app itself has changed: FlintAM says so and keeps nothing of that run, and the next `flint learn` looks there first to find out what changed. When a call answers that the app is too busy or can't be reached (429, 502, 503 or 504) and never did so before, FlintAM starts that try over. When it knows no way, it tries calls it has never tried when things looked like that, on the goal's records and those next to them, each from a reset and at most 20 of them (`--experiments`). A way that got there is remembered, so asking again takes one try. Its tries join the evidence, and `behaviour.flint` says what they taught it. `--think` only thinks: it says what it would do and sends nothing. `--only "order 5, card 1"` keeps it to those records and the goal's own; it doesn't limit which user makes the calls. `--out FILE` saves everything it imagined and did, as JSON lines.
+
+`flint diff` is for continuous integration. It replays the evidence against the system as it is now, and reads back the same records. Tries from before a change that `flint learn` has taken in since are left out. A try that differs is made once more, slowly, because some systems refuse the same step twice within a second. If every answer and every record matches, the rules stand. Where something differs, it relearns only the calls involved, prints each changed rule, before and after, and each changed record, with the try that shows it, and exits with an error. It sees only what FlintAM read while learning. So it doesn't see a call that starts to change a record it doesn't name, an order made twice, or a refused call that changes something anyway. What is different each time is left out, such as a time, or a status that a background job sets, and the report names it. A field that changes with the day, or that a background job sets much sooner or later than before, can show up as a change: take it out of `schema.flint` and run `flint learn` again. `flint diff --accept` rewrites `behaviour.flint` with the new rules.
 
 To see it, restart the shop with its refund crash fixed. The sample services take `--fix` with the ids of their planted bugs, and `b2` is the refund crash:
 
@@ -174,7 +195,7 @@ uv run flint diff
 ```
 
 ```
-3 of 193 recorded tries no longer match (tries 71, 162, 163).
+3 of 194 recorded tries no longer match (tries 71, 162, 163).
 Changed rules:
   refund
     was  case u.role = staff -> 500
@@ -187,7 +208,7 @@ In GitHub Actions, the FlintAM diff action does this on every pull request. It s
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: spanflux/flintam@v0.1.12
+- uses: spanflux/flintam@v0.1.13
   with:
     start: python app.py --port 8000
     ready-url: http://127.0.0.1:8000/users
@@ -293,9 +314,11 @@ They run FlintAM on your machine, with no key and no cost.
 ## Limits
 
 - A rule can be wrong until a surprise shows it. FlintAM keeps the rules that best explain the calls it made, and a state it never reached can still behave differently. The tries listed under each case say how much stands behind it.
-- FlintAM learns rules of state, not of time. Timeouts, schedules, concurrency and anything that needs a clock are outside it.
+- FlintAM learns rules of state, not of time. Timeouts, schedules, concurrency and anything that needs a clock are outside it. If your app keeps a time as a number, leave that field out of `schema.flint`: it is another number in every try, and FlintAM would look for a rule behind it.
+- When only your test data changes between two lessons, `flint learn` can say that a call has changed though it hasn't, and learn it again from few tries. `flint learn --fresh` starts over.
 - The rule language adds and subtracts, and nothing more. FlintAM can learn that a balance moves by the new amount less the old one, but a price times a discount can't be written yet.
 - Conditions reach one step through a reference (`o.product.stock`), not further, and rules don't search for a record by value. A service that needs that can link the record with a reference field.
+- `flint goal` can only go after records that are there at the start, not after "an order that is shipped". Among the calls it has never tried, it tries one amount of each kind, so it can miss the right one, such as paying exactly what is due. When one amount worked and a bigger one was refused, it takes the lowest limit that fits both, so it can miss an amount in between. A change in the app that shows only with an amount it never tried looks like something new to it, until the next `flint learn`.
 - Reading records back costs calls. Every call is followed by reads of the records it touched, and those count against the budget.
 - The sample services are small: 4 record types and 7 or 8 calls each. FlintAM has since run on 14 real apps, and we reported bugs in seven of them. [Apps FlintAM has learned](learned-apps.md) lists what came of each. How completely it learns services that large is still to be measured.
 

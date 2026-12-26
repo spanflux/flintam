@@ -6,11 +6,11 @@ FlintAM 1.0 is the whole idea working: one mind that learns the rules of several
 
 Since December 25, 2026, anyone can open [flintam.com/goal](https://flintam.com/goal/), say how a small game should end, and watch FlintAM think.
 
-## Goals in your own apps (March 2027)
+## Goals in your own apps (done, December 2026)
 
-You say what should be true in a test copy of your app. FlintAM finds a way in the rules it learned, does it there, and learns when the app does something else.
+You say what should be true in a test copy of your app. FlintAM finds a way in the rules it learned, does it there, and learns when the app does something else. Since version 0.1.13 that is [`flint goal`](finds-out.md#the-commands).
 
-Done means: anyone can install it, and in our three sample services at least 95 of 100 goals come out right. Right is a way that works in the running service, or "I know no way" when there really is none within the steps FlintAM looked at.
+We had said that this step is done when anyone can install it, and in our three sample services at least 95 of 100 goals come out right. Right is a way that works in the running service, or "I know no way" when there really is none within the steps FlintAM looked at. The [results](results.md#goals) have the numbers.
 
 ## New inventions every day (March 2027)
 

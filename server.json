@@ -7,12 +7,12 @@
     "url": "https://github.com/spanflux/flintam",
     "source": "github"
   },
-  "version": "0.1.12",
+  "version": "0.1.13",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "flint-am",
-      "version": "0.1.12",
+      "version": "0.1.13",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

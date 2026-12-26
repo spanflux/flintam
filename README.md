@@ -133,6 +133,23 @@ Evidence: docs/examples/shop/behaviour.evidence.jsonl
 
 Each surprise names the case FlintAM learned: `refund: case u.role = staff -> 500` means a refund by staff crashes with a 500 when no earlier case of refund applies, and it took 3 calls to get there. A broken expect is a line in `schema.flint` that should always hold, here that stock never goes below zero, and a call broke it.
 
+Then give it a goal. Say what should be true, and FlintAM thinks of a way in the rules it learned, does it, and is done only when the shop itself says so:
+
+```bash
+uv run flint goal "order 1: status = refunded"
+```
+
+```
+It imagined 4,885 calls and found a way:
+  1. pay(o=1) as user#1 -> 200: order 1: status unpaid -> paid
+  2. refund(o=1) as user#3 -> 200: order 1: status paid -> refunded; product 1: stock 5 -> 6
+Guess: pay -> 200. Trying pay on order#1 (status=unpaid) as user#1... 200, as guessed.
+Guess: refund -> 200. Trying refund on order#1 (status=paid) as user#3... 200, as guessed.
+Done after 1 try. The app itself says so: order 1: status = refunded.
+```
+
+When it knows no way, it tries calls it has never tried, and learns from them.
+
 `flint diff` replays what FlintAM saw against a new build and shows the rules that changed, for CI. FlintAM only experiments on local and test hosts unless you name another on the command line. [FlintAM finds out](https://github.com/spanflux/flintam/blob/main/docs/finds-out.md) walks through all of it, and how to point FlintAM at your own service.
 
 In Claude Code or Codex, install FlintAM first (below), then the plugin. It starts FlintAM's MCP server, so your agent can learn a service, read its rules and ask what a change would do:
@@ -179,8 +196,8 @@ FlintAM learns while it plays. When something on screen doesn't match what its r
 
 ## Roadmap
 
-- Done in December 2026: people give FlintAM goals in small games, on [flintam.com/goal](https://flintam.com/goal/).
-- March 2027: goals in your own apps, new inventions every day, and three questions answered in public.
+- Done in December 2026: people give FlintAM goals in small games, on [flintam.com/goal](https://flintam.com/goal/), and in their own apps, with `flint goal`.
+- March 2027: new inventions every day, and three questions answered in public.
 - June 2027: a first simple world of physics.
 - September 2027: FlintAM invents simple machines there.
 - December 2027, FlintAM 1.0: one mind in games, apps and simple physics.

@@ -186,7 +186,34 @@ Memory, measured on Dec 15 with three seeds: a second run on the unchanged servi
 
 Library of rule shapes (`flint bench --experience`): FlintAM learns two services, then a third with their name-free shapes. Over 3 rotations and 3 seeds, the best score with the library was higher in 8 of 9 runs (workspace 17 to 23 of 30 became 27 to 28; shop seed 1 was 1 lower). Calls to 95% of the score without the library were fewer in 4 of 9 runs and halved in 2, both on the workspace; on the shop they were higher every time. So the library makes FlintAM learn a new system more completely. It does not yet make it learn faster.
 
-The result files are in [evidence/software](../evidence/software/): `release-software.json`, `questions-8-seeds.json` (Dec 24), `release-questions.json` (Dec 15), `release-experience-3.json`, and the coding agent's `agent-release.json` (Dec 21), `agent-3-alone.json` and `agent-3-flint.json` (Dec 10).
+### Goals
+
+Knowing how a system behaves is one thing, getting somewhere in it is another. In the goal test, FlintAM first learns a service by experiment. Then it gets a goal for every field of every record: another status, the flag the other way, a number below and above what it is now. Nobody picks these goals, so many of them can't be reached at all. A goal comes out right when the service itself says that it is reached, or when FlintAM says that it knows no way and there is none. The test knows the service's true rules and looks three calls ahead for a way, as far as FlintAM does. Run it with `flint bench --goals` (free).
+
+| FlintAM learned with | Goals | Right | Reached | No way, and there is none | Missed a way | Wrongly "done" |
+|---|---|---|---|---|---|---|
+| 1,000 calls (2 seeds) | 228 | 228 | 122 | 106 | 0 | 0 |
+| 150 calls (2 seeds) | 228 | 225 | 119 | 106 | 3 | 0 |
+
+After a full lesson, all 228 goals came out right. After a short one FlintAM knows little, and there its experiments count: it reached 41 of the 119 only by trying something it had never tried. It missed 3 goals, and the way to each of them takes three calls.
+
+Then a real app: Spree 6.1.1, an open-source shop, in a test copy on our own computer. FlintAM had learned what happens there to orders, payments, gift cards and returns: 3,000 calls in 442 tries. For this test it remembered only the first 10, 40, 100 or 200 of those tries. The goals were the ones that a later try had reached within three calls. So there is a way to each of them, but FlintAM doesn't remember one.
+
+| It remembers | Goals | Reached | Of these without trying anything new |
+|---|---|---|---|
+| 10 tries | 46 | 38 | 6 |
+| 40 tries | 32 | 26 | 5 |
+| 100 tries | 16 | 13 | 3 |
+| 200 tries | 8 | 5 | 1 |
+| **All** | **102** | **82** | **15** |
+
+FlintAM never said that a goal was reached when Spree didn't agree. For 67 of the 82 it first had to try something new, and half of the time six such calls or fewer were enough. A typical goal took 24 seconds, and the slowest a little over three minutes. Afterwards we made each of its 41 different ways once more without FlintAM, and all 41 got there.
+
+The other 20 goals do have a way, but FlintAM said that it knows none. Half of them need the right amount, such as paying exactly what is due, and FlintAM tries only one amount of each kind.
+
+This was the second test in Spree. In the first, FlintAM reached 58 of 75 goals and showed us a fault, which we repaired. The second test took other beginnings of its memory, but 36 of its 46 different goals had come up in the first one too. Four goals were asked again, because the shop had stopped answering. After this test we repaired more things in FlintAM. Nine of the goals, asked again with nearly all of these repairs in, went exactly the same way.
+
+The result files are in [evidence/software](../evidence/software/): `release-software.json`, `questions-8-seeds.json` (Dec 24), `release-questions.json` (Dec 15), `release-experience-3.json`, `goals.json`, `goals-short.json` and `goals-spree.json` (Dec 25), and the coding agent's `agent-release.json` (Dec 21), `agent-3-alone.json` and `agent-3-flint.json` (Dec 10).
 
 To run it yourself (FlintAM and Schemathesis only; the coding agent costs money and runs only when named):
 

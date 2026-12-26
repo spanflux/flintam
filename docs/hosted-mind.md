@@ -4,7 +4,7 @@ FlintAM remembers each system it learns: the next `flint learn` starts from what
 
 The FlintAM mind keeps that memory for you between machines and CI runs, and holds a shared library of rule shapes that FlintAM learned on many systems. It runs on FlintAM Cloud, free to sign up.
 
-The engine and every experiment stay on your machine. The hosted mind never calls your system: only `flint learn` on your machine does, inside the same sandbox as always (local or staging hosts, the allowed calls, the call budget, your reset). Nothing pulled from the hosted mind can change that sandbox.
+The engine and every experiment stay on your machine. The hosted mind never calls your system: only FlintAM on your machine does, inside the same sandbox as always (local or staging hosts, the allowed calls, the call budget, your reset). Nothing pulled from the hosted mind can change that sandbox.
 
 ## Sign in
 
@@ -22,7 +22,7 @@ Signed in, `flint learn` does two more things:
 - Before the run, it takes this system's memory from the hosted mind if it is newer than the copy this folder last synced. If this folder changed since then too, it keeps the local memory and says so.
 - After the run, it saves the new memory as the next version.
 
-`flint learn --local` keeps one run on this machine. Signed out or offline, FlintAM says so in one line and works as before.
+`flint goal` does the same two things, and saves a version only when it did something new. With `--local`, one run of either command keeps its memory on this machine. Signed out or offline, `flint learn` says so in one line, and both work as before.
 
 What is stored: the two files above. The evidence file holds the calls FlintAM made, the status codes, and the field values it read back, so it can include data from your staging system. It is stored for your account only. Other accounts can't read it.
 
