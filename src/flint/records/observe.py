@@ -36,10 +36,15 @@ def as_before(was: Transition, now: Transition, moving: Set[tuple[str, str]] = f
     """Whether a call did the same as another time, as far as both times show, but for the fields
     in `moving`, each the name of a type and of its field."""
     def seen(t: Transition, typ: str, rid: int) -> dict | None:
-        rec = t.after.get(typ, {}).get(rid)
+        rec = (t.after if (typ, rid) in t.touched else t.aside).get(typ, {}).get(rid)
         return rec and {f: v for f, v in rec.items() if (typ, f) not in moving}
     return (was.code == now.code and not _made(was) - _made(now)
-            and all(seen(was, *ref) == seen(now, *ref) for ref in was.touched & now.touched))
+            and all(seen(was, *ref) == seen(now, *ref) for ref in _read(was) & _read(now)))
+
+
+def _read(t: Transition) -> set[Ref]:
+    """The records that were read back after the call."""
+    return t.touched | {(typ, rid) for typ, recs in t.aside.items() for rid in recs}
 
 
 def _made(t: Transition) -> Counter[str]:

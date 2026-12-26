@@ -325,6 +325,13 @@ def again(p, app, tmp_path, *texts, **kw):
     return go(app, read_memory(tmp_path / "now.jsonl"), *texts, **kw)
 
 
+def test_a_record_it_doesnt_name_that_stays_as_it_was_shows_a_change(remember, tmp_path):
+    memory = remember(Voiding(BILLS, BILLED), [[call("cancel", o=2)]])
+    p = go(Voiding(BILLS, BILLED), memory, "payment 1: status = void")
+    p = again(p, MemoryAdapter(BILLS, BILLED), tmp_path, "payment 1: status = void")  # it voids nothing any more
+    assert (p.answer, p.changed) == ("none", ("cancel",))
+
+
 def test_what_a_call_did_to_the_goals_record_without_naming_it_is_remembered(remember, tmp_path):
     memory = remember(Voiding(BILLS, BILLED), [[call("cancel", o=2)]])
     p = go(Voiding(BILLS, BILLED), memory, "payment 1: status = void")

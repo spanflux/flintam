@@ -835,6 +835,18 @@ def test_a_third_number_is_no_second_change(remember):
     assert go(Clocked(CLOCK, OPEN_ORDERS), memory, "order 1: status = paid").changed == ()
 
 
+def test_a_number_that_was_really_changed_twice_has_changed(remember):
+    """Unlike a clock's, each of its numbers stayed the same for a while."""
+    def gives(n):
+        return MemoryAdapter(parse(CLOCK_TEXT.replace("o.points += 3", f"o.points += {n}")), OPEN_ORDERS)
+    twice = [[call("pay", o=1)], [call("pay", o=1)]]
+    before, since = remember(gives(2), twice), remember(gives(3), twice)
+    past = tuple(replace(e, reads=(replace(e.reads[0], cut=True, outdated=True),)) for e in before.episodes)
+    memory = replace(since, episodes=(*past, *since.episodes))
+    assert go(gives(3), memory, "order 1: status = paid").changed == ()
+    assert go(gives(4), memory, "order 1: status = paid").changed == ("pay",)
+
+
 class Overloaded(MemoryAdapter):
     """Answers 503 to the first calls of a name and does nothing, as while an app is restarting."""
 

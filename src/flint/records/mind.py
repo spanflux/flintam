@@ -433,7 +433,8 @@ class _Mind:
                 if cut is None and self.unlinked and 200 <= out.code < 300:
                     cut = self._look_unlinked(call, state, new_state, touched, aside, watch)
             if cut is None and seek:
-                read = Transition(call, state, out.code, copy.deepcopy(after), frozenset(touched), n, at)
+                read = Transition(call, state, out.code, copy.deepcopy(after), frozenset(touched), n, at,
+                                  copy.deepcopy(aside))
                 there, cut = self._look_at_goal(call, state, after, touched, aside, seek)
             t = Transition(call, state, out.code, after, frozenset(touched), n, at, aside)
             if aside or seek:
@@ -665,8 +666,8 @@ class _Mind:
 
     def _moving(self, way: tuple[Call, ...], now: Transition) -> set[tuple[str, str]]:
         """The fields with a number that is another one each time the same calls are made from the
-        same start, such as a time: with two numbers in what it goes by, or with three when what
-        was set aside counts too, and what the last call of `way` did `now`."""
+        same start, such as a time: with two numbers in what it goes by, or with three, none of
+        them twice, when what was set aside counts too, and what the last call of `way` did `now`."""
         numbers = {(r.name, f.name) for r in self.schema.records for f in r.fields if f.kind in ("int", "ref")}
         out: set[tuple[str, str]] = set()
         for made, runs in self.did.items():
@@ -677,16 +678,17 @@ class _Mind:
                     alike.append(same := [])
                 same.append((t, valid))
             for group in alike:
-                held: dict[tuple[str, int, str], tuple[set, set]] = {}
+                held: dict[tuple[str, int, str], tuple[list, set]] = {}
                 for t, valid in group:
                     for typ, rid in t.touched:
                         for f, v in (t.after.get(typ, {}).get(rid) or {}).items():
                             if (typ, f) in numbers and v is not None:
-                                every, goes_by = held.setdefault((typ, rid, f), (set(), set()))
-                                every.add(v)
+                                every, goes_by = held.setdefault((typ, rid, f), ([], set()))
+                                every.append(v)
                                 if valid:
                                     goes_by.add(v)
-                out |= {(typ, f) for (typ, _, f), (every, goes_by) in held.items() if len(goes_by) > 1 or len(every) > 2}
+                out |= {(typ, f) for (typ, _, f), (every, goes_by) in held.items()
+                        if len(goes_by) > 1 or len(every) > 2 and len(set(every)) == len(every)}
         return out
 
     def _set_aside(self, name: str) -> None:
