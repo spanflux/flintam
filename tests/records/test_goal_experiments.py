@@ -107,7 +107,7 @@ def test_without_experiments_it_only_goes_by_what_it_knows(remember):
     memory, told = remember(MemoryAdapter(SHOP, START), YOUNG), []
     p = go(MemoryAdapter(SHOP, START), memory, "order 1: status = refunded", experiments=0,
            tell=lambda kind, what: told.append(kind))
-    assert (p.answer, p.tries, p.experiments, p.untried, told) == ("none", 0, 0, 0, ["start", "thoughts"])
+    assert (p.answer, p.tries, p.experiments, p.untried, told) == ("none", 0, 0, 0, ["start", "thoughts", "over"])
 
 
 DOOR = parse("""
@@ -147,7 +147,7 @@ def test_it_says_how_many_things_it_could_still_try(remember, tmp_path):
     p = go(MemoryAdapter(DOOR, DARK), memory, "door 1: open = true", experiments=1, tell=tell)
     # the last thing it tried was new to it, so there is more to try now, but not this time
     assert (p.answer, p.experiments) == ("none", 1)
-    assert told == ["start", "thoughts", ("untried", told[2][1]), "experiment", "thoughts"]
+    assert told == ["start", "thoughts", ("untried", told[2][1]), "experiment", "thoughts", "over"]
     write_evidence(p.result, tmp_path / "now.jsonl", DOOR.schema)
     told.clear()
     go(MemoryAdapter(DOOR, DARK), read_memory(tmp_path / "now.jsonl"), "door 1: open = true", tell=tell)
@@ -483,7 +483,7 @@ def test_after_other_steps_only_what_looks_new_is_worth_a_try(remember):
     memory, told = remember(MemoryAdapter(NOTES, PINS), [[call("write")], [call("pin", n=3, b=1)]]), []
     # a new note looks like the one it couldn't pin
     p = go(MemoryAdapter(NOTES, PINS), memory, "board 1: full = true", tell=lambda kind, what: told.append(kind))
-    assert (p.answer, p.experiments, told) == ("none", 0, ["start", "thoughts"])
+    assert (p.answer, p.experiments, told) == ("none", 0, ["start", "thoughts", "over"])
 
 
 def test_a_record_that_wasnt_there_says_nothing_about_one_that_is(remember):
@@ -816,3 +816,28 @@ def test_a_try_after_an_experiment_counts_too(remember, monkeypatch):
     p = go(Jammed(HATCH, ONE_CLOSED), memory, "door 1: open = true")
     assert (p.answer, p.why) == ("unsure", "0 tries didn't get there")
     assert p.tries - p.experiments == 1  # what got there once, again
+
+
+CREW = parse("""
+world crew
+record user
+  role {member}
+record ticket
+  open bool
+  late bool
+call fire(user p) as user u
+  else -> 204, delete p
+call mark(ticket t) as user u
+  else -> 200, t.late = true
+call shut(ticket t) as user u
+  else -> 409
+""")
+ON_DUTY = {"user": {1: {"role": "member"}, 2: {"role": "member"}}, "ticket": {1: {"open": True, "late": False}}}
+
+
+def test_nobody_who_was_removed_makes_an_experiment(remember):
+    memory = remember(MemoryAdapter(CREW, ON_DUTY), [[call("fire", 1, p=2)], [call("fire", 2, p=1)], [call("mark", t=1)],
+                                                     [call("shut", t=1)], [call("shut", 2, t=1)]])
+    p = go(MemoryAdapter(CREW, ON_DUTY), memory, "ticket 1: open = false")
+    assert p.answer == "none" and p.experiments > 0
+    assert not [t for t in p.result.transitions if t.code == 401]

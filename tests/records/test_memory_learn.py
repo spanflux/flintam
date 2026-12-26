@@ -194,3 +194,36 @@ def test_learning_again_goes_by_a_try_up_to_the_changed_call(recoded):
     _, again = recoded
     known = sum(next((k for k, read in enumerate(ep.reads) if read.cut), len(ep.reads)) for ep in again.episodes if ep.learnable)
     assert _run(RECODED, memory=again, max_calls=30).recalled == known
+
+
+def test_a_try_in_doubt_is_made_again_first(first):
+    # more than two at once are refused now, and one remembered try alone shows it
+    _, mem = first
+    restock = "case n < 1                 -> 400\n  else                       -> 200, p.stock += n"
+    fewer = TRUE.replace(restock, "case n < 1 -> 400\n  case n > 2 -> 409\n  else -> 200, p.stock += n")
+    assert fewer != TRUE
+    [shows] = [ep for ep in mem.episodes if any(
+        c.name == "restock" and dict(c.args)["n"] > 2 and o.code == 200 for c, o in zip(ep.calls, ep.outcomes))]
+    doubted = replace(mem, episodes=tuple(replace(ep, doubt=ep is shows) for ep in mem.episodes))
+    assert _run(fewer, memory=mem, max_calls=60).changed == frozenset()
+    assert _run(fewer, memory=doubted, max_calls=60).changed == {"restock"}
+    said = []
+    assert _run(TRUE, memory=doubted, max_calls=60, say=said.append).changed == frozenset()
+    made = [line for line in said if line.startswith("Guess: ")][:len(shows.calls)]
+    assert all(f"Trying {c.name} on " in line for c, line in zip(shows.calls, made, strict=True))
+
+
+def test_another_lesson_keeps_what_came_after_a_changed_call(recoded, tmp_path):
+    _, before = recoded
+    result = _run(RECODED, memory=before, max_calls=60)
+    after = _memory(result, tmp_path)
+    assert result.changed == frozenset() and any(read.outdated for ep in before.episodes for read in ep.reads)
+    assert [(ep.calls, ep.reads) for ep in after.episodes[:len(before.episodes)]] == [(ep.calls, ep.reads) for ep in before.episodes]
+
+
+def test_a_try_whose_first_call_changed_keeps_its_own_start(first, tmp_path):
+    _, mem = first
+    ep = next(ep for ep in mem.episodes if len(ep.calls) > 1)
+    gone = replace(ep, start=FULLER, reads=(replace(ep.reads[0], cut=True, outdated=True), *ep.reads[1:]))
+    after = _memory(_run(TRUE, memory=replace(mem, episodes=(gone, *mem.episodes)), max_calls=60), tmp_path)
+    assert (after.episodes[0].start, after.episodes[0].reads) == (FULLER, gone.reads)

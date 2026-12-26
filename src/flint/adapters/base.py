@@ -23,6 +23,10 @@ class Unreadable(AdapterError):
         self.code = code
 
 
+class Overloaded(AdapterError):
+    """The system said that it can't answer this call right now."""
+
+
 class Adapter(Protocol):
     schema: Schema
     calls_made: int  # calls plus reads

@@ -15,10 +15,10 @@ from __future__ import annotations
 import copy
 import random
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Set
 from dataclasses import dataclass, field, replace
 
-from flint.adapters.base import Adapter, AdapterError, BudgetSpent, Counted
+from flint.adapters.base import Adapter, AdapterError, BudgetSpent, Counted, Overloaded
 from flint.mind.trace import Trace
 from flint.records.engine import broken, step
 from flint.records.experiment import (
@@ -35,7 +35,7 @@ from flint.records.experiment import (
 )
 from flint.records.lang import format_case, format_tests
 from flint.records.learn import Learned, in_the_words_of, learn_call, predicts
-from flint.records.memory import Memory, episode_transitions
+from flint.records.memory import Memory, Read, episode_transitions
 from flint.records.observe import Transition, as_before, left_by
 from flint.records.orders import SEEN, candidates, differences, ends, found, lost, reach
 from flint.records.rewrite import SAME, expect_search, invented, met, system_sequences
@@ -62,6 +62,7 @@ ORDER_KEPT = 0.15  # of the budget, for that when learning was cut short
 LOOK_SHARE = 0.05  # of the budget, for reading records a call has no reason to change
 UNLINKED_MOST = 10  # records of a type that nothing leads to are read around a call up to this many
 START = "(start)"  # the call named by an expect broken in the reset state
+LATER = {429, 502, 503, 504}  # too many requests, or it can't be reached: an answer about now, not about its rules
 
 
 @dataclass
@@ -105,6 +106,8 @@ class LearnResult:
     makes: dict[str, tuple[str, ...]] = field(default_factory=dict)  # call -> the types it makes unnamed
     unchecked: tuple[Expect, ...] = ()  # expects whose records were never read after a call
     outdated: frozenset[int] = frozenset()  # those of `cut` that a call did before it changed
+    # remembered try -> where it began and its last reads, when it is learned from only up to these
+    beyond: dict[int, tuple[State, tuple[Read, ...]]] = field(default_factory=dict)
 
 
 def _show(call: Call, state: State, schema: Schema) -> str:
@@ -168,7 +171,11 @@ class _Mind:
         self.transitions: list[Transition] = []
         self.cut: set[int] = set()  # transitions whose read-back the budget cut short, and the outdated ones
         self.outdated: set[int] = set()  # those remembered of a call that does something else by now
-        self.did: dict[tuple[Call, ...], list[Transition]] | None = None  # what the last of these calls did, as remembered
+        self.beyond: dict[int, tuple[State, tuple[Read, ...]]] = {}  # see LearnResult
+        self.answered: set[tuple[str, int]] | None = None  # for a goal: the codes that each call answered before
+        self.did: dict[tuple[Call, ...], list[tuple[int, Transition]]] | None = None  # what the last of these calls did, as remembered
+        self.doubted: list[int] = []  # the remembered tries of which a call did something else for a goal
+        self.as_ever: set[int] = set()  # transitions as remembered, but for a number that is another one each time
         self.recalled = 0  # transitions recalled from memory come first
         self.prior: list[Target] = []  # experiments from the shapes of earlier systems, first
         self.watch: Callable[[World, int], None] | None = None
@@ -402,8 +409,9 @@ class _Mind:
             at = self.io.calls_made
             try:
                 out = self.io.call(call)
-            except BudgetSpent:
-                if not tr.calls:  # the budget ran out before the try made any call
+                self._unless_overloaded(call, out)
+            except (BudgetSpent, Overloaded):
+                if not tr.calls:  # it ended before the try made any call
                     self.tries.remove(tr)
                 raise
             tr.calls.append(call)
@@ -638,13 +646,48 @@ class _Mind:
             self.did, made, at = {}, (), None
             for k, t in enumerate(self.transitions[:self.recalled]):
                 made, at = (made if t.try_n == at else ()) + (t.call,), t.try_n
-                if k not in self.cut:
-                    self.did.setdefault(made, []).append(t)
-        before = [t for t in self.did.get(way, ()) if t.before == read.before]
+                if k not in self.cut - self.outdated:
+                    self.did.setdefault(made, []).append((k, t))
+        before = [t for k, t in self.did.get(way, ()) if k not in self.outdated and t.before == read.before]
+
+        def as_ever(moving: Set[tuple[str, str]] = frozenset()) -> bool:
+            return any(as_before(t, now, moving) for t in before for now in (read, looked))
+
         name = read.call.name
-        if before and name not in self.changed and not any(as_before(t, now) for t in before for now in (read, looked)):
-            self.say(f"{name} no longer does what FlintAM remembered.")
-            self._set_aside(name)
+        if not before or name in self.changed or as_ever():
+            return
+        if as_ever(self._moving(way, looked)):
+            self.as_ever.add(len(self.transitions) - 1)
+            return
+        self.say(f"{name} no longer does what FlintAM remembered.")
+        self.doubted.append(before[-1].try_n)
+        self._set_aside(name)
+
+    def _moving(self, way: tuple[Call, ...], now: Transition) -> set[tuple[str, str]]:
+        """The fields with a number that is another one each time the same calls are made from the
+        same start, such as a time: with two numbers in what it goes by, or with three when what
+        was set aside counts too, and what the last call of `way` did `now`."""
+        numbers = {(r.name, f.name) for r in self.schema.records for f in r.fields if f.kind in ("int", "ref")}
+        out: set[tuple[str, str]] = set()
+        for made, runs in self.did.items():
+            alike: list[list[tuple[Transition, bool]]] = []  # each with whether it goes by it
+            for t, valid in [*((t, k not in self.outdated) for k, t in runs), *([(now, False)] if made == way else [])]:
+                same = next((g for g in alike if (g[0][0].code, g[0][0].before) == (t.code, t.before)), None)
+                if same is None:
+                    alike.append(same := [])
+                same.append((t, valid))
+            for group in alike:
+                held: dict[tuple[str, int, str], tuple[set, set]] = {}
+                for t, valid in group:
+                    for typ, rid in t.touched:
+                        for f, v in (t.after.get(typ, {}).get(rid) or {}).items():
+                            if (typ, f) in numbers and v is not None:
+                                every, goes_by = held.setdefault((typ, rid, f), (set(), set()))
+                                every.add(v)
+                                if valid:
+                                    goes_by.add(v)
+                out |= {(typ, f) for (typ, _, f), (every, goes_by) in held.items() if len(goes_by) > 1 or len(every) > 2}
+        return out
 
     def _set_aside(self, name: str) -> None:
         """The call changed: what is remembered of it stays in the memory and teaches nothing."""
@@ -845,6 +888,13 @@ class _Mind:
         for name in sorted(names):
             self.relearn(name)
 
+    def _unless_overloaded(self, call: Call, out: Outcome) -> None:
+        """For a goal, a call that says "try again later" for the first time says nothing about
+        the system's rules yet. The second time, it means it."""
+        if out.code in LATER and self.answered is not None and (call.name, out.code) not in self.answered:
+            self.answered.add((call.name, out.code))
+            raise Overloaded(f"{call.name} answered {out.code}, which it never did before")
+
     def drop_unfinished(self) -> None:
         """Forget a call that was stopped before what it did was read back."""
         if not self.tries:
@@ -1005,8 +1055,12 @@ class _Mind:
             self.tries.append(Try(n, list(ep.calls), list(ep.outcomes), -1))
             if ep.broke:
                 self.recalled_broke[n] = ep.broke
+            if ep.doubt:
+                self.doubted.append(n)
             first = len(self.transitions)
             self.transitions += episode_transitions(memory.start, ep, n, past_changes)
+            if left := ep.reads[len(self.transitions) - first:]:
+                self.beyond[n] = (memory.start if ep.start is None else ep.start, left)
             self.outdated |= {first + k for k, read in enumerate(ep.reads[:len(self.transitions) - first]) if read.outdated}
             self.cut |= self.outdated
             self._doubts(first)  # what each call was seen to change itself
@@ -1041,11 +1095,11 @@ class _Mind:
             n = max(sorted(covers), key=lambda m: len(covers[m] & left))
             picked.append(n)
             left -= covers[n]
-        # the tries behind remembered surprises first: a fixed bug changes them
+        # those in doubt first, then the tries behind remembered surprises: a fixed bug changes them
         remembered = [s for s in self.surprises() if 0 < s.try_n <= self.recalled_tries]
         pairs = {s.try_n for s in remembered if s.kind == "order"}
         broke = self.recalled_broke
-        surprised = sorted({s.try_n for s in remembered} | set(broke))
+        surprised = [*self.doubted, *sorted(({s.try_n for s in remembered} | set(broke)) - set(self.doubted))]
         order = surprised + [n for n in sorted(picked) if n not in surprised]
         for n in order:
             if self.io.used >= share:
@@ -1057,7 +1111,7 @@ class _Mind:
             self.checked += 1
             watch = self.expects if n in broke else ()
             found = len(self.found)
-            tr, ok = self.run_try(list(self.tries[n - 1].calls), watch=watch, whole=n in pairs)
+            tr, ok = self.run_try(list(self.tries[n - 1].calls), watch=watch, whole=n in pairs or n in self.doubted)
             if n in broke and len(self.found) > found:
                 continue  # it breaks an expect again, as remembered
             if n in broke and ok:  # the expect it broke holds now
@@ -1065,7 +1119,7 @@ class _Mind:
                 self.changed.add(name)
                 self.say(f"{name} no longer breaks the expect FlintAM remembered.")
                 continue
-            if not ok or n in pairs:
+            if not ok or n in pairs or n in self.doubted:
                 other = self._other_than(n, tr.n)
                 if other is None:
                     continue  # it went as remembered: the rule was wrong, not the memory
@@ -1310,7 +1364,7 @@ class _Mind:
                            self.recalled, self.checked, frozenset(self.changed), self.check_calls,
                            {name: tuple(sorted(types)) for name, types in sorted(self.further.items())},
                            {name: tuple(sorted(types)) for name, types in sorted(self.makes.items())},
-                           self.unchecked(), frozenset(self.outdated))
+                           self.unchecked(), frozenset(self.outdated), self.beyond)
 
 
 def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), seed: int = 0,

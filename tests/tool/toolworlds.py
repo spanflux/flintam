@@ -46,6 +46,6 @@ def made(service, tmp_path, *tries):
     for calls in tries:
         mind.run_try(calls, whole=True)
     result = SimpleNamespace(start=mind.start, tests=[], tries=mind.tries, surprises=[],
-                             transitions=mind.transitions, cut=mind.cut, outdated=frozenset())
+                             transitions=mind.transitions, cut=mind.cut, outdated=frozenset(), beyond={})
     write_evidence(result, tmp_path / "e.jsonl", service.schema)
     return read_evidence(tmp_path / "e.jsonl")

@@ -10,6 +10,7 @@ argument's field (`o.status`), or one step through a reference
 from __future__ import annotations
 
 import itertools
+from collections.abc import Set
 from dataclasses import dataclass, field
 
 from flint.records.engine import value_of
@@ -30,10 +31,13 @@ class Transition:
     aside: dict = field(default_factory=dict)
 
 
-def as_before(was: Transition, now: Transition) -> bool:
-    """Whether a call did the same as another time, as far as both times show."""
-    return was.code == now.code and all(was.after.get(typ, {}).get(rid) == now.after.get(typ, {}).get(rid)
-                                        for typ, rid in was.touched & now.touched)
+def as_before(was: Transition, now: Transition, moving: Set[tuple[str, str]] = frozenset()) -> bool:
+    """Whether a call did the same as another time, as far as both times show, but for the fields
+    in `moving`, each the name of a type and of its field."""
+    def seen(t: Transition, typ: str, rid: int) -> dict | None:
+        rec = t.after.get(typ, {}).get(rid)
+        return rec and {f: v for f, v in rec.items() if (typ, f) not in moving}
+    return was.code == now.code and all(seen(was, *ref) == seen(now, *ref) for ref in was.touched & now.touched)
 
 
 def left_by(t: Transition) -> State:

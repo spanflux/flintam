@@ -761,3 +761,34 @@ def test_cli_diff_and_replay_show_a_changed_record(learned_service, monkeypatch,
     assert main(["replay", "--all"]) == 1
     assert re.search(r"differs at call \d+, cancel.* -> 200, but product#1\.stock is \d+, recorded \d+",
                      capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("what", ["data", "app"])
+def test_cli_diff_and_replay_leave_out_what_was_so_before_a_change(learned_service, monkeypatch, capsys, what):
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    if what == "data":  # it begins with more on the shelf now
+        reset = running.shop.reset
+
+        def more_on_the_shelf():
+            reset()
+            running.shop.state["product"][1]["stock"] += 2
+        monkeypatch.setattr(running.shop, "reset", more_on_the_shelf)
+    else:  # nothing can be stocked up any more
+        true = running.shop.world
+        cases = "  case u.role != staff -> 403\n  else                 -> 200, p.stock += n"
+        text = (TINY / "true.flint").read_text()
+        assert cases in text and parse(text) == true
+        running.shop.world = parse(text.replace(cases, "  else -> 403"))
+    assert main(["learn", str(folder), "--max-calls", "300"]) == 0
+    capsys.readouterr()
+    assert main(["diff"]) == 0
+    out = capsys.readouterr().out
+    left = re.search(r"All (\d+) recorded tries match: the rules stand\.\n(\d+) older tries were left out: "
+                     r"the service has changed since\.\n", out)
+    assert left, out
+    tries = read_evidence(folder / "behaviour.evidence.jsonl")
+    assert int(left[1]) + int(left[2]) == len(tries)
+    assert main(["replay", "--all"]) == 0
+    out = capsys.readouterr().out
+    assert f"{left[2]} older tries were left out: the service has changed since.\nall tries match\n" in out

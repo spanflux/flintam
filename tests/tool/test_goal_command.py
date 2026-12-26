@@ -1,9 +1,12 @@
 """`flint goal`: say what should be true in an app Flint has learned."""
 
+import errno
 import json
 import re
 import shutil
+import signal
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -12,7 +15,8 @@ from flint.cli import main
 from flint.records.goal import parse_goal, pursue
 from flint.records.lang import parse
 from flint.records.memory import read_memory
-from flint.records.mind import learn
+from flint.records.mind import _Mind, learn
+from flint.tool import goal as goal_command
 from flint.tool.goal import save
 from flint.tool.rulesfile import read_evidence, read_rules, write_evidence, write_rules
 
@@ -380,6 +384,15 @@ def test_an_app_that_starts_another_way_teaches_nothing(learned_service, capsys,
     assert files(folder) == before
 
 
+@pytest.mark.parametrize("name", ["behaviour.evidence.jsonl", "behaviour.flint", "schema.flint", "flint.toml"])
+def test_its_own_files_are_no_place_for_everything(learned_service, capsys, name):
+    _, folder, _ = learned_service
+    before = (folder / name).read_text()
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder), "--out", str(folder / "." / name)]) == 2
+    assert capsys.readouterr().err == f"flint: --out would write over {name}\n"
+    assert (folder / name).read_text() == before
+
+
 def test_everything_goes_to_a_file(learned_service, capsys, tmp_path):
     running, folder, _ = learned_service
     path = tmp_path / "thoughts.jsonl"
@@ -707,10 +720,35 @@ def test_an_app_that_changed_since_keeps_its_memory(learned_service, capsys):
     assert out.endswith("restock no longer does what FlintAM remembered, so nothing of this was kept. "
                         "flint learn finds out what changed.\n")
     assert "What it learned" not in out
-    assert files(folder) == before
+    rules, evidence = files(folder)
+    assert (rules, evidence.replace(',"doubt":true', "")) == before
     assert main(["replay", "--all", "--config", str(folder)]) == 1
     running.shop.world = parse(true)
     assert main(["replay", "--all", "--config", str(folder)]) == 0
+
+
+def test_flint_learn_looks_first_where_a_goal_saw_a_change(learned_service, capsys):
+    running, folder, _ = learned_service
+    goal = ["goal", "product 2: stock = 5", "--config", str(folder)]
+    assert main(goal) == 0
+    rules, evidence = files(folder)
+    running.shop.world = parse(FULL_SHELF)  # five at once are too many now
+    assert main(goal) == 0
+    out = capsys.readouterr().out
+    assert "restock no longer does what FlintAM remembered, so nothing of this was kept." in out
+    after = files(folder)
+    assert after[0] == rules
+    marked = [(json.loads(a), json.loads(b)) for a, b in zip(evidence.splitlines(), after[1].splitlines(), strict=True) if a != b]
+    assert [{**a, "doubt": True} == b for a, b in marked] == [True]
+    assert main(["learn", str(folder), "--max-calls", "300"]) == 0
+    assert "changed: restock." in capsys.readouterr().out
+    assert "doubt" not in files(folder)[1]
+    # what it did now is kept, and remembered
+    assert main(goal) == 0
+    assert "no longer" not in capsys.readouterr().out
+    assert main(goal) == 0
+    out = capsys.readouterr().out
+    assert "It remembers a way that got there:" in out and "Done after 1 try." in out
 
 
 def test_the_same_goal_again_adds_nothing(learned_service, capsys):
@@ -850,3 +888,99 @@ def test_not_signed_in_a_goal_says_nothing_about_it(learned_service, monkeypatch
     monkeypatch.setattr("flint.hosted.sync.connect", lambda name, fp: None)
     assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 0
     assert "igned in" not in capsys.readouterr().out
+
+
+def test_a_memory_kept_by_an_older_version_needs_a_lesson_first(learned_service, capsys):
+    # it didn't say from where each try was made, so what those show can be misread
+    _, folder, _ = learned_service
+    goal = ["goal", "product 2: stock = 5", "--config", str(folder)]
+    path = folder / "behaviour.evidence.jsonl"
+    head, *tries = path.read_text().splitlines(keepends=True)
+    older = {k: v for k, v in json.loads(head).items() if k in ("start", "fingerprint")}
+    path.write_text(json.dumps(older) + "\n" + "".join(tries))
+    before = files(folder)
+    assert main(goal) == 2
+    assert capsys.readouterr().err == ("flint: behaviour.evidence.jsonl was written by an older FlintAM; "
+                                       "run flint learn first\n")
+    assert files(folder) == before
+    assert main(["learn", str(folder), "--max-calls", "300"]) == 0
+    assert main(goal) == 0
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_full_disk_leaves_the_memory_as_it_was(learned_service, capsys, monkeypatch, changed):
+    running, folder, _ = learned_service
+    if changed:
+        assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 0
+        running.shop.world = parse(FULL_SHELF)
+        capsys.readouterr()
+    before, names = files(folder), sorted(p.name for p in folder.iterdir())
+
+    def full(path, text, *_, **__):
+        with open(path, "w") as f:
+            f.write(text[:4096])
+        raise OSError(errno.ENOSPC, "No space left on device", str(path))
+    monkeypatch.setattr(Path, "write_text", full)
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 2
+    monkeypatch.undo()
+    out = capsys.readouterr()
+    assert ("Done after" in out.out, "restock no longer does what" in out.out) == (True, changed)
+    assert out.err == "flint: this couldn't be kept in behaviour.evidence.jsonl: No space left on device\n"
+    assert files(folder) == before and sorted(p.name for p in folder.iterdir()) == names
+
+
+@pytest.mark.parametrize("name", ["behaviour.flint", "behaviour.evidence.jsonl"])
+def test_a_file_it_cant_write_is_said_before_the_first_call(learned_service, capsys, name):
+    running, folder, _ = learned_service
+    asked = len(running.shop.requests)
+    (folder / name).chmod(0o444)
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 2
+    assert capsys.readouterr().err == f"flint: {name} can't be written, so nothing of this could be kept\n"
+    assert len(running.shop.requests) == asked
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder), "--think"]) == 0
+
+
+@pytest.fixture
+def ctrl_c():
+    """Ctrl-C as in a terminal, also where the tests run in the background."""
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
+def test_ctrl_c_waits_while_it_keeps_what_it_learned(learned_service, capsys, monkeypatch, ctrl_c):
+    _, folder, _ = learned_service
+    n = len(read_evidence(folder / "behaviour.evidence.jsonl"))
+
+    def pressed(*args, **kw):
+        signal.raise_signal(signal.SIGINT)
+        return save(*args, **kw)
+    monkeypatch.setattr(goal_command, "save", pressed)
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 0
+    assert "Done after 1 try." in capsys.readouterr().out
+    assert len(read_evidence(folder / "behaviour.evidence.jsonl")) == n + 1
+    with pytest.raises(KeyboardInterrupt):  # and works as ever once that is done
+        signal.raise_signal(signal.SIGINT)
+
+
+def test_a_second_ctrl_c_loses_nothing(learned_service, capsys, monkeypatch, ctrl_c):
+    running, folder, _ = learned_service
+    n = len(read_evidence(folder / "behaviour.evidence.jsonl"))
+    run_try, note_broken = _Mind.run_try, _Mind.note_broken
+    made = []
+
+    def stopped_in_the_third(mind, calls, **kw):
+        made.append(calls)
+        if len(made) == 3:
+            signal.raise_signal(signal.SIGINT)
+        return run_try(mind, calls, **kw)
+
+    def pressed_again(mind):
+        signal.raise_signal(signal.SIGINT)
+        return note_broken(mind)
+    monkeypatch.setattr(_Mind, "run_try", stopped_in_the_third)
+    monkeypatch.setattr(_Mind, "note_broken", pressed_again)
+    assert main(["goal", "product 1: price = 5", "--config", str(folder)]) == 1
+    assert "It isn't sure: you stopped it." in capsys.readouterr().out
+    assert len(made) == 3
+    assert len(read_evidence(folder / "behaviour.evidence.jsonl")) > n

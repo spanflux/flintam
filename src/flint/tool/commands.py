@@ -326,7 +326,7 @@ def cmd_replay(args) -> int:
         if not chosen:
             raise ValueError(f"no try {args.n} in {EVIDENCE_NAME}")
     else:
-        chosen = tries
+        chosen = [t for t in tries if not t.past]
     bad = 0
     again = Replays(adapter, tries)
     for t, steps in again.all(chosen):
@@ -355,6 +355,8 @@ def cmd_replay(args) -> int:
                   f"{_recorded(s)}")
     if again.known.moving:
         print(_moving_note(again.known.moving))
+    if args.n is None and len(chosen) < len(tries):
+        print(_past_note(len(tries) - len(chosen)))
     if again.stopped:
         raise AdapterError(again.stopped)
     if bad:
@@ -530,6 +532,10 @@ def _listed(words: list[str], last: str) -> str:
     return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} {last} {words[-1]}"
 
 
+def _past_note(n: int) -> str:
+    return f"{n} older {'try was' if n == 1 else 'tries were'} left out: the service has changed since."
+
+
 def _moving_note(moving) -> str:
     """What was left out of the comparison. A call that no longer sets such a
     field right, or that began to write another value each time, shows only
@@ -569,7 +575,9 @@ def _headline(r, total: int) -> str:
 
 
 def _notes(r) -> list[str]:
-    notes = [_slow_note(r.slow)] if r.slow else []
+    notes = [_past_note(r.past)] if r.past else []
+    if r.slow:
+        notes.append(_slow_note(r.slow))
     if r.moving:
         notes.append(_moving_note(r.moving))
     if r.start and r.mismatched:
@@ -648,8 +656,8 @@ def cmd_diff(args) -> int:
     summary = Path(args.summary) if getattr(args, "summary", None) else None
     if summary is not None:
         with summary.open("a") as f:
-            f.write(diff_markdown(r, len(tries)))
-    print(_headline(r, len(tries)))
+            f.write(diff_markdown(r, len(tries) - r.past))
+    print(_headline(r, len(tries) - r.past))
     for note in _notes(r):
         print(note)
     if r.same:

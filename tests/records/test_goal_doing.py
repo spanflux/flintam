@@ -1,5 +1,7 @@
 """Going after a goal in the app itself, and learning when it goes differently."""
 
+from dataclasses import replace
+
 import pytest
 
 from flint.adapters.base import AdapterError
@@ -592,7 +594,7 @@ def test_it_tells_what_it_thought_and_did(remember):
     memory = remember(MemoryAdapter(SHOP, START), LIVED)
     told = []
     p = go(MemoryAdapter(SHOP, START), memory, "order 2: status = refunded", tell=lambda kind, what: told.append((kind, what)))
-    assert [kind for kind, _ in told] == ["start", "thoughts", "try", "thoughts", "try"]
+    assert [kind for kind, _ in told] == ["start", "thoughts", "try", "thoughts", "try", "over"]
     assert told[0][1] == START
     (first, knew), (second, knows) = told[1][1], told[3][1]
     assert first.answer == "way" and second == p.thoughts
@@ -739,8 +741,9 @@ def test_a_try_that_couldnt_be_ended_is_told(remember):
     p = go(MemoryAdapter(SHOP, START), memory, "order 1: status = shipped", max_calls=7,
            tell=lambda kind, what: told.append((kind, what)))
     assert p.answer == "unsure"
-    kind, (of, seen, whole) = told[-1]
+    (kind, (of, seen, whole)), over = told[-2:]
     assert (kind, of, names(t.call for t in seen), whole) == ("stopped", "try", ["pay"], [False])
+    assert over == ("over", None)
 
 
 def test_a_call_that_changed_since_is_named_and_not_mixed_with_what_it_did_before(remember):
@@ -770,3 +773,94 @@ def test_a_try_from_another_start_says_nothing_about_a_change(remember):
     memory = remember(MemoryAdapter(SHOP, START), LIVED)
     start = {**START, "order": {**START["order"], 1: {"status": "paid", "gift": False}}}
     assert go(MemoryAdapter(SHOP, start), memory, "order 1: status = shipped").changed == ()
+
+
+CLOCK_TEXT = """
+world clock
+record user
+  role {customer}
+record order
+  status {unpaid, paid}
+  paid_at int
+  points int
+
+call pay(order o) as user u
+  case o.status = unpaid -> 200, o.status = paid, o.points += 3
+  else -> 409
+call reopen(order o) as user u
+  case o.status = paid -> 200, o.status = unpaid
+  else -> 409
+"""
+CLOCK = parse(CLOCK_TEXT)
+OPEN_ORDERS = {"user": {1: {"role": "customer"}},
+               "order": {**{n: {"status": "unpaid", "paid_at": 0, "points": 0} for n in (1, 2)},
+                         3: {"status": "paid", "paid_at": 5, "points": 3}}}
+# the first order was paid twice, the others once
+LIVED_CLOCK = [[call("pay", o=1)], [call("pay", o=1)], [call("pay", o=2)], [call("reopen", o=3), call("pay", o=3)]]
+
+
+class Clocked(MemoryAdapter):
+    """It writes down when an order was paid."""
+
+    now = 1_703_500_000
+
+    def call(self, c):
+        out = super().call(c)
+        if c.name == "pay" and out.code == 200:
+            Clocked.now += 7
+            self.state["order"][dict(c.args)["o"]]["paid_at"] = Clocked.now
+        return out
+
+
+@pytest.mark.parametrize("order", [1, 2])
+def test_a_number_that_is_another_one_each_time_is_no_change(remember, order):
+    memory = remember(Clocked(CLOCK, OPEN_ORDERS), LIVED_CLOCK)
+    p = go(Clocked(CLOCK, OPEN_ORDERS), memory, f"order {order}: status = paid")
+    assert (p.answer, p.tries, p.changed) == ("done", 1, ())
+    assert p.learned == ()  # nor is the new number something it learned
+
+
+def test_another_change_of_such_a_record_still_shows(remember):
+    memory = remember(Clocked(CLOCK, OPEN_ORDERS), LIVED_CLOCK)
+    now = parse(CLOCK_TEXT.replace("o.points += 3", "o.points += 2"))
+    assert go(Clocked(now, OPEN_ORDERS), memory, "order 2: status = paid").changed == ("pay",)
+
+
+def test_a_third_number_is_no_second_change(remember):
+    # what it did before the change it remembers is set aside, and still tells that the number moves
+    memory = remember(Clocked(CLOCK, OPEN_ORDERS), [[call("pay", o=1)], [call("pay", o=1)]])
+    first, again = memory.episodes
+    memory = replace(memory, episodes=(replace(first, reads=(replace(first.reads[0], cut=True, outdated=True),)), again))
+    assert go(Clocked(CLOCK, OPEN_ORDERS), memory, "order 1: status = paid").changed == ()
+
+
+class Overloaded(MemoryAdapter):
+    """Answers 503 to the first calls of a name and does nothing, as while an app is restarting."""
+
+    def __init__(self, world, start, name, times):
+        super().__init__(world, start)
+        self.name, self.times = name, times
+
+    def call(self, c):
+        if c.name == self.name and self.times:
+            self.times -= 1
+            self.calls_made += 1
+            return Outcome(503)
+        return super().call(c)
+
+
+@pytest.mark.parametrize("name", ["pay", "ship"])
+def test_an_app_that_is_overloaded_once_teaches_nothing(remember, name):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    said = []
+    p = go(Overloaded(SHOP, START, name, 1), memory, "order 1: status = shipped", say=said.append)
+    assert (p.answer, names(p.way), p.tries, p.learned, p.changed) == ("done", ["pay", "ship"], 1, (), ())
+    assert not any(o.code == 503 for t in p.result.tries for o in t.outcomes)
+    assert f"{name} answered 503, which it never did before, so FlintAM starts this try over." in said
+
+
+def test_an_app_that_answers_so_twice_means_it(remember):
+    memory = remember(MemoryAdapter(SHOP, START), [[call("pay", o=1)]])
+    p = go(Overloaded(SHOP, START, "ship", 1_000), memory, "order 1: status = shipped")
+    assert p.answer == "none" and "ship" in p.learned
+    assert {o.code for t in p.result.tries for c, o in zip(t.calls, t.outcomes) if c.name == "ship"} == {503}

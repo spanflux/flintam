@@ -8,8 +8,9 @@ it may experiment on, each try from a reset. When it knows no way, it tries
 what it never tried on the goal's records and those next to them, at most
 `--experiments` times, and thinks again. What it tried joins the evidence,
 and in `behaviour.flint` only the rules it learned something about change.
-But when the app does something else than it did before, nothing is kept:
-finding out what changed is for `flint learn`. Signed in, the hosted memory
+But when the app does something else than it did before, nothing is kept but
+a mark on the try that went another way: finding out what changed is for
+`flint learn`, which looks there first. Signed in, the hosted memory
 is taken and saved as `flint learn` does it.
 """
 
@@ -17,7 +18,12 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
+import signal
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -37,7 +43,7 @@ from flint.records.goal import (
     think,
 )
 from flint.records.lang import RecordsParseError, format_case, parse_schema
-from flint.records.memory import Memory, fingerprint, read_memory
+from flint.records.memory import FORMAT, Memory, fingerprint, read_memory
 from flint.records.mind import LearnResult, Surprise, _word
 from flint.records.observe import Transition, left_by
 from flint.records.rules import World
@@ -46,6 +52,7 @@ from flint.tool.commands import EVIDENCE_NAME, RULES_NAME, _folder, _hosted, _ne
 from flint.tool.rulesfile import (
     _call_json,
     append_evidence,
+    doubt_evidence,
     flint_version,
     read_evidence,
     read_rules,
@@ -72,6 +79,9 @@ def cmd_goal(args) -> int:
         folder = config.folder
     goal = parse_goal(args.goal, schema)
     only = parse_records(args.only, schema) if args.only else None
+    for name in (EVIDENCE_NAME, RULES_NAME, "schema.flint", "flint.toml"):
+        if args.out and Path(args.out).resolve() == (folder / name).resolve():
+            raise ValueError(f"--out would write over {name}")
     with _Out(args.out) as out:
         if not args.think and (remote := _hosted(config, schema, args, note=False)):
             _take(remote, config)
@@ -81,7 +91,11 @@ def cmd_goal(args) -> int:
         print(f"Goal: {'; '.join(goal.texts)}")
         if args.think:
             return _only_think(goal, only, memory, written, schema, args, out)
-        code, kept = _go(goal, only, memory, written, schema, args, out, config, expects, adapter)
+        for name in (RULES_NAME, EVIDENCE_NAME):
+            if not os.access(folder / name, os.W_OK):
+                raise ValueError(f"{name} can't be written, so nothing of this could be kept")
+        with _ctrl_c_once() as over:
+            code, kept = _go(goal, only, memory, written, schema, args, out, config, expects, adapter, over)
         if remote and kept:
             _send(remote, config)
         return code
@@ -94,6 +108,8 @@ def _remembered(folder: Path, schema: Schema) -> Memory:
         raise ValueError(f"{EVIDENCE_NAME} was written before FlintAM kept memory; {LEARN_FIRST}")
     if memory.fingerprint != fingerprint(schema):
         raise ValueError(f"The schema changed since {EVIDENCE_NAME} was written; {LEARN_FIRST}")
+    if memory.format < FORMAT:
+        raise ValueError(f"{EVIDENCE_NAME} was written by an older FlintAM; {LEARN_FIRST}")
     return memory
 
 
@@ -128,8 +144,44 @@ def _only_think(goal: Goal, only, memory: Memory, written: World | None, schema:
     return code
 
 
+@contextmanager
+def _or_say_so() -> Iterator[None]:
+    """A file that can't be written, as on a disk that is full, ends the command with one line."""
+    try:
+        yield
+    except OSError as e:
+        raise ValueError(f"this couldn't be kept in {Path(e.filename).name}: {e.strerror}") from None
+
+
+@contextmanager
+def _ctrl_c_once() -> Iterator[Callable[[], None]]:
+    """The first Ctrl-C ends the tries. From then on, or from when the function it gives was
+    called, Ctrl-C waits until what it learned is written."""
+    over = False
+
+    def pressed(*_) -> None:
+        nonlocal over
+        if not over:
+            over = True
+            raise KeyboardInterrupt
+
+    def no_more() -> None:
+        nonlocal over
+        over = True
+
+    here = threading.current_thread() is threading.main_thread()
+    if not here or signal.getsignal(signal.SIGINT) is not signal.default_int_handler:
+        yield no_more  # whoever runs this has other plans for Ctrl-C
+        return
+    signal.signal(signal.SIGINT, pressed)
+    try:
+        yield no_more
+    finally:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+
+
 def _go(goal: Goal, only, memory: Memory, written: World | None, schema: Schema, args, out: _Out, config, expects,
-        adapter) -> tuple[int, bool]:
+        adapter, over: Callable[[], None]) -> tuple[int, bool]:
     """The exit code, and whether its memory has something new."""
     now: dict = {"experiments": 0, "quiet": False, "there": False}  # and what it last thought, with which beliefs
 
@@ -156,6 +208,8 @@ def _go(goal: Goal, only, memory: Memory, written: World | None, schema: Schema,
                 f"There {'is' if len(what) == 1 else 'are'} {_count(len(what), 'thing')} it never tried that might "
                 f"open one. It tries {'that' if len(what) == 1 else 'them, the best first'}:")
             now["quiet"] = True  # each experiment is told in one line
+        elif kind == "over":
+            over()
         elif kind == "stopped":
             made, seen, clear = what
             if seen:
@@ -212,14 +266,18 @@ def _go(goal: Goal, only, memory: Memory, written: World | None, schema: Schema,
     if p.changed:
         print(f"{' and '.join(p.changed)} no longer {'does' if len(p.changed) == 1 else 'do'} what FlintAM remembered, "
               "so nothing of this was kept. flint learn finds out what changed.")
-        return code, False
+        recalled = [ep.try_n for ep in memory.episodes if ep.learnable]
+        with _or_say_so():
+            doubt_evidence(config.folder / EVIDENCE_NAME, {recalled[n - 1] for n in p.doubted})
+        return code, True
     old = believes(schema, memory, written).world if p.learned else None
     for name in p.learned:
         print(f"What it learned about {name}:")
         cases = p.result.world.rules(name).cases
         for case in [case for case in cases if case not in old.rules(name).cases] or cases:
             print(f"  {format_case(case)}")
-    new = save(p, memory, folder=config.folder, source=config.name)
+    with _or_say_so():
+        new = save(p, memory, folder=config.folder, source=config.name)
     if new:
         which = (f"Try {new[0]} is" if len(new) == 1 else
                  f"Tries {new[0]} {'and' if len(new) == 2 else 'to'} {new[-1]} are")

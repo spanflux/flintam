@@ -4,11 +4,13 @@ Two memories, as in a brain: episodes (fast memory), every try Flint made,
 with what it read back after each call; and rules (slow memory), the rules
 file, rewritten at the end of each run. The episodes live in the evidence
 file beside the rules (`behaviour.evidence.jsonl`): its first line holds
-the start state and the system's fingerprint, and each try line gains
+the start state, the system's fingerprint and FORMAT, and each try line gains
 `reads`, one entry per call with the records read back and the records
 touched. From these the transitions Flint learned from are rebuilt
 without calling the system. When the system has begun another way since a
-try was made, its line says in `from` what was different then.
+try was made, its line says in `from` what was different then. A `doubt` in
+a line asks the next `flint learn` to make that try again first: a goal saw
+one of its calls do something else.
 
 A file written before memory existed has no `reads`: its tries load, can
 be replayed, and are never learned from.
@@ -23,6 +25,9 @@ from pathlib import Path
 
 from flint.records.observe import Transition, left_by
 from flint.records.schema import Call, Outcome, Schema, State
+
+
+FORMAT = 2  # of the file. In 1 no line said that its try was made from another start
 
 
 @dataclass(frozen=True)
@@ -48,6 +53,7 @@ class Episode:
     reads: tuple[Read, ...] | None  # None for a file from before memory
     broke: str | None = None  # the call whose try broke an expect, if one did
     start: State | None = None  # what it was made from, when the system has begun another way since
+    doubt: bool = False  # one of its calls did something else for a goal
 
     @property
     def learnable(self) -> bool:
@@ -59,6 +65,7 @@ class Memory:
     fingerprint: str | None
     start: State
     episodes: tuple[Episode, ...]
+    format: int = FORMAT
 
 
 def fingerprint(schema: Schema) -> str:
@@ -88,7 +95,7 @@ def _records(d: dict) -> dict:
     return {typ: {int(rid): rec for rid, rec in recs.items()} for typ, recs in d.items()}
 
 
-def read_json(t: Transition, cut: bool, outdated: bool = False) -> dict:
+def read_json(t: Transition | Read, cut: bool, outdated: bool = False) -> dict:
     d = {"after": _state_json(t.after), "touched": sorted([typ, rid] for typ, rid in t.touched),
          "cut": cut, **({"outdated": True} if outdated else {})}
     return {**d, "aside": _state_json(t.aside)} if t.aside else d
@@ -121,13 +128,13 @@ def _episode_id(line: dict) -> str:
 
 
 def read_memory(path: Path) -> Memory:
-    fp, start, episodes = None, {}, []
+    fp, start, episodes, form = None, {}, [], 1
     for raw in Path(path).read_text().splitlines():
         if not raw.strip():
             continue
         d = json.loads(raw)
         if "start" in d:
-            start, fp = _state(d["start"]), d.get("fingerprint")
+            start, fp, form = _state(d["start"]), d.get("fingerprint"), d.get("format", 1)
             continue
         if "try" not in d:
             continue
@@ -137,8 +144,9 @@ def read_memory(path: Path) -> Memory:
         reads = None
         if "reads" in d:
             reads = tuple(Read.of(r) for r in d["reads"])
-        episodes.append(Episode(_episode_id(d), d["try"], calls, outcomes, reads, d.get("broke"), began(start, d)))
-    return Memory(fp, start, tuple(episodes))
+        episodes.append(Episode(_episode_id(d), d["try"], calls, outcomes, reads, d.get("broke"), began(start, d),
+                                d.get("doubt", False)))
+    return Memory(fp, start, tuple(episodes), form)
 
 
 def transitions(memory: Memory) -> list[Transition]:

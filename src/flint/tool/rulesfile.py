@@ -11,13 +11,17 @@ calls and outcomes, never response bodies or headers.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
+import shutil
+from collections.abc import Set
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
 
 from flint.records.lang import format_tests, format_world, parse
-from flint.records.memory import Read, began, fingerprint, from_json, read_json
+from flint.records.memory import FORMAT, Read, began, fingerprint, from_json, read_json
 from flint.records.mind import LearnResult, Surprise
 from flint.records.rules import Expect, World
 from flint.records.schema import Call, Outcome, Schema, State
@@ -36,6 +40,7 @@ class Try:
     test: bool = False
     reads: tuple[Read, ...] | None = None  # what was read back after each call, when kept
     start: State = field(default_factory=dict)  # the state the try began in, when kept
+    past: bool = False  # made before the system changed, so it can't go like this any more
 
 
 def flint_version() -> str:
@@ -116,6 +121,25 @@ def unchecked_line(ex: Expect) -> str:
     return f"expect {format_tests(ex.tests)}: no {ex.type} record was read after a call"
 
 
+def _put(path: Path, text: str) -> None:
+    """Write the file anew, or leave it as it was: never a part of it, as on a disk that is full."""
+    path = Path(os.path.realpath(path))
+    if path.exists() and not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+    beside = path.with_name(path.name + ".new")
+    try:
+        beside.write_text(text)
+        if path.exists():
+            shutil.copymode(path, beside)
+        os.replace(beside, path)
+    except OSError as e:
+        beside.unlink(missing_ok=True)
+        e.filename = str(path)
+        if e.errno not in (errno.EACCES, errno.EPERM, errno.EBUSY):
+            raise
+        path.write_text(text)  # this file may be written, and nothing beside it
+
+
 def write_rules(result: LearnResult, path: Path, source: str, seed: int, date: str | None = None) -> None:
     text = format_world(result.world, notes=_notes(result),
                         surprises=[surprise_line(s) for s in result.surprises],
@@ -125,7 +149,7 @@ def write_rules(result: LearnResult, path: Path, source: str, seed: int, date: s
     n_tests = len(result.tests)
     text += "\n-- tests\n"
     text += (f"--   {_plural(n_tests, 'invented test')} in {EVIDENCE_NAME}, rerun all: flint replay --all\n")
-    Path(path).write_text(text)
+    _put(path, text)
 
 
 def read_rules(path: Path) -> World:
@@ -149,9 +173,9 @@ def write_evidence(result: LearnResult, path: Path, schema: Schema | None = None
     each call (see flint.records.memory)."""
     head: dict = {"start": result.start}
     if schema is not None:
-        head["fingerprint"] = fingerprint(schema)
+        head["fingerprint"], head["format"] = fingerprint(schema), FORMAT
     lines = [json.dumps(head, separators=(",", ":"), sort_keys=True)] + _try_lines(result, schema)
-    Path(path).write_text("".join(line + "\n" for line in lines))
+    _put(path, "".join(line + "\n" for line in lines))
 
 
 def append_evidence(result: LearnResult, path: Path, schema: Schema, after: int) -> dict[int, int]:
@@ -171,8 +195,17 @@ def append_evidence(result: LearnResult, path: Path, schema: Schema, after: int)
             new += json.dumps({**line, "try": top}, separators=(",", ":")) + "\n"
         found[line["try"]] = last[shows[-1][0]][1]
     if new:
-        Path(path).write_text(old + "\n" * (not old.endswith("\n")) + new)
+        _put(path, old + "\n" * (not old.endswith("\n")) + new)
     return found
+
+
+def doubt_evidence(path: Path, tries: Set[int]) -> None:
+    """Ask the next `flint learn` to make these tries again first. Every other line stays as it is."""
+    lines = Path(path).read_text().splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if line.strip() and (d := json.loads(line)).get("try") in tries:
+            lines[i] = json.dumps({**d, "doubt": True}, separators=(",", ":")) + "\n"
+    _put(path, "".join(lines))
 
 
 def _shows(line: dict) -> list[tuple[str, str]]:
@@ -188,10 +221,12 @@ def _try_lines(result: LearnResult, schema: Schema | None, after: int = 0) -> li
     tests, lines = set(result.tests), []
     broke = {s.try_n: s.call for s in result.surprises if s.kind == "broken" and s.try_n}
     by_try: dict[int, list[dict]] = {}
-    where: dict[int, State] = {}  # each try began
+    where = {n: start for n, (start, _) in result.beyond.items()}  # each try began
     for k, t in enumerate(result.transitions):
         by_try.setdefault(t.try_n, []).append(read_json(t, k in result.cut, k in result.outdated))
         where.setdefault(t.try_n, t.before)
+    for n, (_, reads) in result.beyond.items():
+        by_try.setdefault(n, []).extend(read_json(read, read.cut, read.outdated) for read in reads)
     for t in result.tries:
         if t.n <= after:
             continue
@@ -223,7 +258,8 @@ def read_evidence(path: Path) -> list[Try]:
         outcomes = [Outcome(o["code"], None, tuple(o["created"]) if o["created"] else None)
                     for o in d["outcomes"]]
         reads = tuple(Read.of(r) for r in d["reads"]) if "reads" in d else None
-        tries.append(Try(d["try"], calls, outcomes, d["test"], reads, began(start, d) or start))
+        past = "from" in d or any(read.outdated for read in reads or ())
+        tries.append(Try(d["try"], calls, outcomes, d["test"], reads, began(start, d) or start, past))
     return tries
 
 

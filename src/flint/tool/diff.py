@@ -48,6 +48,7 @@ class DiffResult:
     unshown: list[int] = field(default_factory=list)  # tries that show what `changed` and `records` don't
     compared: int = 0  # tries replayed
     stopped: str | None = None  # why the service could not replay the others
+    past: int = 0  # tries left out, from before the service changed and was learned again
 
 
 def _default(kind: str, words: tuple[str, ...]) -> Value:
@@ -122,13 +123,14 @@ def changed_cases(old: World, new: World, states: list[State], names: set[str],
 
 def diff(adapter: Adapter, committed: World, tries, schema: Schema, seed: int = 0,
          max_calls: int = 500) -> DiffResult:
-    """Replay every try; relearn and compare when some no longer match."""
+    """Replay every try that can still go as recorded; relearn and compare when some no longer match."""
     if committed.schema != schema:
         raise ValueError("the committed rules and the service's schema differ")
     mismatched = []
     differs: dict[str, int] = {}  # call -> the first try whose differing step is that call
     records: dict[tuple, tuple[str, RecordChange, int]] = {}
-    tries = list(tries)
+    everything = list(tries)
+    tries = [t for t in everything if not getattr(t, "past", False)]
     again = Replays(adapter, tries)
     for t, steps in again.all(tries):
         if not matches(t, steps):
@@ -145,7 +147,7 @@ def diff(adapter: Adapter, committed: World, tries, schema: Schema, seed: int = 
         return DiffResult(not mismatched and again.stopped is None, list(changed), world,
                           [t.n for t in mismatched], learned, list(records.values()), again.slow,
                           sorted(again.known.moving, key=str), again.known.start_changes(), unshown,
-                          again.made, again.stopped)
+                          again.made, again.stopped, len(everything) - len(tries))
 
     if not mismatched or again.stopped or any(ch.unreadable for _, ch, _ in records.values()):
         return found()

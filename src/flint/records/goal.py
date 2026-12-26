@@ -28,7 +28,7 @@ from collections import Counter
 from collections.abc import Callable, Container, Iterable, Iterator
 from dataclasses import dataclass, replace
 
-from flint.adapters.base import Adapter, AdapterError, BudgetSpent
+from flint.adapters.base import Adapter, AdapterError, BudgetSpent, Overloaded
 from flint.records.engine import holds, step, value_of
 from flint.records.experiment import Domain, _bindings, _looks, _make, _moves, _names, _used, domain
 from flint.records.lang import _PATH, RecordsParseError, _fmt_test, _fmt_value, _own_word, _parse_test
@@ -600,6 +600,8 @@ class Untried:
                  for far, refs in enumerate((goal.records, _next_to(goal.records, state, schema)))
                  for call in _calls_on(refs, schema, _without(state, skip), _with_numbers(dom, goal, state)))
         for way, state, far, call in itertools.islice(calls, LOOKS):
+            if call.caller is not None and call.caller not in state.get("user", {}):
+                continue  # the way there removed this user, so the app turns the call away
             look = _looks(call, state, schema)
             question = (call.name, look) if look not in self._vain[call.name] else call
             if question in self._open or question in self._asked or question is call and (way or call in self._made):
@@ -703,6 +705,7 @@ class Pursuit:
     untried: int = 0  # what it could still try
     broke: tuple[Surprise, ...] = ()  # the expects that a try for this goal broke
     changed: tuple[str, ...] = ()  # the calls that did something else than the memory says of the same tries
+    doubted: tuple[int, ...] = ()  # those tries, one for each, counting the ones it can learn from
 
 
 def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects: tuple[Expect, ...] = (),
@@ -725,12 +728,14 @@ def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects
     Beliefs they came from)), ("try", (the way, its transitions, whether that got there)),
     ("untried", the Untried) before it experiments, and for each "experiment" the same as for a
     try. For one that couldn't be ended it hears ("stopped", ("try" or "experiment", its
-    transitions, for each whether what it did was read whole)). `note` is that of `think`."""
+    transitions, for each whether what it did was read whole)). Last comes ("over", None): no
+    more calls, only putting in order what it learned. `note` is that of `think`."""
     mind = _Mind(adapter, schema, expects, seed, max_calls, say, None, None, None)
     mind.recall(memory, past_changes=True)
     if written:
         mind.go_by(written)
-    knew, rules = mind.world, mind.learned
+    mind.answered = {(c.name, o.code) for ep in memory.episodes for c, o in zip(ep.calls, ep.outcomes)}
+    knew, rules = mind.world, dict(mind.learned)
     try:
         mind.read_start()
     except BudgetSpent:
@@ -755,6 +760,10 @@ def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects
 
         try:
             tr, _ = mind.run_try(list(calls), whole=whole, seek=seek, stay=kind == "try")
+        except Overloaded as e:
+            mind.drop_unfinished()
+            say(f"{e}, so FlintAM starts this try over.")
+            return make(kind, calls, whole)
         except (BudgetSpent, AdapterError, KeyboardInterrupt):
             tell("stopped", (kind, mind.transitions[first:], [k not in mind.cut for k in range(first, len(mind.transitions))]))
             raise
@@ -808,6 +817,7 @@ def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects
         answer, why = "unsure", f"the app stopped answering ({e})" if isinstance(e, AdapterError) else "you stopped it"
         if tries:
             mind.drop_unfinished()
+    tell("over", None)
     mind.hindsight()
     surprised = _surprised_by(mind, knew)
     mind.go_back_to({name: ld for name, ld in rules.items() if name not in surprised})
@@ -815,7 +825,7 @@ def pursue(adapter: Adapter, schema: Schema, goal: Goal, memory: Memory, expects
     learned = tuple(new.sig.name for new, old in zip(mind.world.calls, knew.calls) if new.cases != old.cases)
     broke = tuple(s for s in mind.found if s.kind == "broken" and s.try_n > mind.recalled_tries)
     return Pursuit(answer, thoughts, way, why, tries, learned, mind.start == memory.start, mind.result(False), asked, more,
-                   broke, tuple(sorted(mind.changed)))
+                   broke, tuple(sorted(mind.changed)), tuple(mind.doubted))
 
 
 def _surprised_by(mind: _Mind, knew: World) -> set[str]:
@@ -825,7 +835,7 @@ def _surprised_by(mind: _Mind, knew: World) -> set[str]:
     out, way, at = set(), (), 0
     for k, t in enumerate(mind.transitions[mind.recalled:], mind.recalled):
         way, at = (way if t.try_n == at else ()) + (t.call,), t.try_n
-        if k not in mind.cut and not before.foresaw(way, t):
+        if k not in mind.cut | mind.as_ever and not before.foresaw(way, t):
             out.add(t.call.name)
     return out
 
