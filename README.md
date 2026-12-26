@@ -17,7 +17,7 @@ That is one command, shown with the waits shortened. Run it yourself; it takes u
 uvx --from flint-am flint demo
 ```
 
-It needs [uv](https://docs.astral.sh/uv/). With pip: `pip install flint-am`, then `flint demo`.
+It needs [uv](https://docs.astral.sh/uv/). You do not need to clone this repository for the demo: `uvx` downloads the `flint-am` package and runs its `flint` command. With pip, install first and then run the demo as a separate command: `pip install flint-am`, then `flint demo`. The package name is `flint-am`, while the command it installs is `flint`.
 
 Its first world is a set of small grid games: FlintAM learns games it has never seen, then invents new ones.
 
@@ -29,7 +29,7 @@ The same mind also works on software. Give FlintAM anything it can try. It learn
 
 ## Try it
 
-You need Python 3.11 or newer and [uv](https://docs.astral.sh/uv/).
+The commands in this section run FlintAM from a clone of this repository, rather than the published package used for the demo above. You need Python 3.11 or newer and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 git clone https://github.com/spanflux/flintam.git
