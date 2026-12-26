@@ -4,6 +4,8 @@ FlintAM learns in a world of small grid games. Most of the games are written in 
 
 This page describes the world, the rule language and the interface an agent plays through.
 
+For a quick reference to the game rules, see the [rule language cheat sheet](rule-cheat-sheet.md).
+
 ## The world
 
 A level is a grid, usually between 5×5 and 16×16 cells, at most 64 on a side. Each kind of object belongs to a layer, for example a background layer (floor, targets) and a solid layer (player, walls, crates). A cell holds at most one object per layer, so a crate can stand on a target.
