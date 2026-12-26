@@ -46,7 +46,7 @@ With a library, `flint learn` tries experiments fitted from those shapes first. 
 
 ## Mind versions
 
-The library changes as people share. A mind version is a numbered, frozen snapshot of it, and anyone can read it without signing in. Every run starts from the latest version and says which: `Starting from FlintAM mind v0.1: 73 rule shapes.` To keep results the same on every machine, pin one:
+The library changes as people share. A mind version is a numbered, frozen snapshot of it, and anyone can read it without signing in. Every `flint learn` starts from the latest version and says which: `Starting from FlintAM mind v0.1: 73 rule shapes.` To keep results the same on every machine, pin one:
 
 ```bash
 flint mind               # the pinned version, and whether a newer one exists

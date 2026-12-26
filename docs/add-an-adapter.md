@@ -124,7 +124,7 @@ call unlock(door d) as user u
 57 calls in 24 tries
 ```
 
-## What comes next
+## Adapters nobody has written yet
 
 Spreadsheets and simulations would fit the same interface, and nobody is working on them now. A spreadsheet adapter would hold a sheet's input cells and output cells as records: a call sets input cells, and the outcome is the output cells read back; reset reloads the file. It needs one new thing in the rule language, arithmetic effects, so that a rule can say a cell is another cell times a rate. The simulation adapter would hold the settings and the measured outputs: a call is "run with these settings". Neither changes the interface above.
 

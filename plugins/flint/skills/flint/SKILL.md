@@ -23,7 +23,7 @@ FlintAM tries a service in a sandbox, learns its rules, and writes them to `beha
 
 ## Memory and the FlintAM mind
 
-- FlintAM remembers what it learned about a service in `.flint/` and checks it first on the next `flint learn`. Use `--fresh` only when the user asks to start over.
+- FlintAM remembers what it learned about a service in `behaviour.flint` and `behaviour.evidence.jsonl`, next to its `flint.toml`, and checks it first on the next `flint learn`. Use `--fresh` only when the user asks to start over.
 - If the user has signed in with `flint login`, `flint learn` also loads the hosted copy of that memory before a run and saves the new one after. `--local` keeps a run off the hosted mind.
 - `flint login`, `flint share` and `flint forget` ask the user to type a code or `yes`. Let the user run them; never type the answer for them.
 - `flint share` sends rule shapes (no names and no values) to the shared library and can't be taken back. Run it only when the user asks.

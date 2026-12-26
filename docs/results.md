@@ -1,6 +1,6 @@
 # Results
 
-This page reports what FlintAM can do today, measured, with the failures alongside the successes. Every number comes from a file in [evidence/](../evidence/README.md), and the last section gives the commands to reproduce each one.
+This page reports what FlintAM can do today, measured, with the failures alongside the successes. Every number comes from a file in [evidence/](../evidence/README.md), and the last section gives the commands to run the tests again. Only the goals in Spree need more: a test copy of that shop.
 
 In short: FlintAM learns the rules of games it has never seen in a few tries, then invents new games by rewriting those rules. It does not learn every game, and the section on [known weaknesses](#known-weaknesses) says which ones it misses and why.
 
@@ -172,7 +172,7 @@ An earlier run, on Dec 10, 2026, came out differently: the agent found 42 of 54 
 
 ### The question test
 
-The bug counts measure finding bugs. The question test measures something closer to what FlintAM is for: knowing how a system behaves. For each service, FlintAM first learns by experiment. It then answers 30 questions without the service. Each question is a call sequence from a reset, and FlintAM predicts the last call's status and every record change. The answers are checked against the real service. Run it with `flint bench --questions --memory --seeds 8` (free).
+The bug counts measure finding bugs. The question test measures what every goal needs first: knowing how a system behaves. For each service, FlintAM first learns by experiment. It then answers 30 questions without the service. Each question is a call sequence from a reset, and FlintAM predicts the last call's status and every record change. The answers are checked against the real service. Run it with `flint bench --questions --memory --seeds 8` (free).
 
 | Service | Whole answer right | Same answer on every seed |
 |---|---|---|
@@ -188,7 +188,7 @@ Library of rule shapes (`flint bench --experience`): FlintAM learns two services
 
 ### Goals
 
-Knowing how a system behaves is one thing, getting somewhere in it is another. In the goal test, FlintAM first learns a service by experiment. Then it gets a goal for every field of every record: another status, the flag the other way, a number below and above what it is now. Nobody picks these goals, so many of them can't be reached at all. A goal comes out right when the service itself says that it is reached, or when FlintAM says that it knows no way and there is none. The test knows the service's true rules and looks three calls ahead for a way, as far as FlintAM does. Run it with `flint bench --goals` (free).
+Knowing how a system behaves is one thing, getting somewhere in it is another. In the goal test, FlintAM first learns a service by experiment. Then it gets a goal for every word, flag and number in every record: another word, such as another status, the flag the other way, a number below and above what it is now. Fields that link to another record get none. Nobody picks these goals, so many of them can't be reached at all. A goal comes out right when the service itself says that it is reached, or when FlintAM says that it knows no way and there is none. The test knows the service's true rules and looks three calls ahead for a way, as far as FlintAM does. Run it with `flint bench --goals` (free).
 
 | FlintAM learned with | Goals | Right | Reached | No way, and there is none | Missed a way | Wrongly "done" |
 |---|---|---|---|---|---|---|
@@ -207,13 +207,13 @@ Then a real app: Spree 6.1.1, an open-source shop, in a test copy on our own com
 | 200 tries | 8 | 5 | 1 |
 | **All** | **102** | **82** | **15** |
 
-FlintAM never said that a goal was reached when Spree didn't agree. For 67 of the 82 it first had to try something new, and half of the time six such calls or fewer were enough. A typical goal took 24 seconds, and the slowest a little over three minutes. Afterwards we made each of its 41 different ways once more without FlintAM, and all 41 got there.
+FlintAM never said that a goal was reached when Spree didn't agree. For 67 of the 82 it first had to try something new, and half of the time six such calls or fewer were enough. A typical goal took 24 seconds, and the slowest a little over three minutes. These 82 are 41 different goals, since most came up with more than one memory. Afterwards we made its way to each of the 41 once more without FlintAM, and all 41 got there.
 
 The other 20 goals do have a way, but FlintAM said that it knows none. Half of them need the right amount, such as paying exactly what is due, and FlintAM tries only one amount of each kind.
 
 This was the second test in Spree. In the first, FlintAM reached 58 of 75 goals and showed us a fault, which we repaired. The second test took other beginnings of its memory, but 36 of its 46 different goals had come up in the first one too. Four goals were asked again, because the shop had stopped answering. After this test we repaired more things in FlintAM. Nine of the goals, asked again with nearly all of these repairs in, went exactly the same way.
 
-The result files are in [evidence/software](../evidence/software/): `release-software.json`, `questions-8-seeds.json` (Dec 24), `release-questions.json` (Dec 15), `release-experience-3.json`, `goals.json`, `goals-short.json` and `goals-spree.json` (Dec 25), and the coding agent's `agent-release.json` (Dec 21), `agent-3-alone.json` and `agent-3-flint.json` (Dec 10).
+The result files are in [evidence/software](../evidence/software/): `release-software.json`, `questions-8-seeds.json` (Dec 24), `release-questions.json` (Dec 15), `release-experience-3.json`, `goals.json`, `goals-short.json`, `goals-spree.json` and `goals-spree-checks.json` (Dec 25), and the coding agent's `agent-release.json` (Dec 21), `agent-3-alone.json` and `agent-3-flint.json` (Dec 10).
 
 To run it yourself (FlintAM and Schemathesis only; the coding agent costs money and runs only when named):
 
@@ -238,6 +238,16 @@ Each prints the full table, with scores, when it finishes. To show the table of 
 
 ```bash
 uv run python -c "from flint.bench.report import read_results, table; print(table(read_results('evidence/blind2/results.json')))"
+```
+
+The tests on the sample services are free too:
+
+```bash
+uv run flint bench --software --seeds 5
+uv run flint bench --questions --memory --seeds 8
+uv run flint bench --experience --seeds 3
+uv run flint bench --goals
+uv run flint bench --goals --max-calls 150
 ```
 
 Each invention came from one run like this, for each game and seed 0 to 4:

@@ -28,8 +28,8 @@ Every rule comes with the experiments behind it.
 - Show the user the surprises FlintAM reports.
 - Never run `flint learn` against a host the user has not named.
 - Never pass `--allow-host` on your own. Only the user decides that.
-- FlintAM remembers what it learned in `.flint/` and checks it first on the next `flint learn`.
-  Use `--fresh` only when the user asks to start over.
+- FlintAM remembers what it learned in `behaviour.flint` and `behaviour.evidence.jsonl` and
+  checks it first on the next `flint learn`. Use `--fresh` only when the user asks to start over.
 - If the user signed in with `flint login`, `flint learn` also loads and saves that memory on
   the FlintAM mind; `--local` keeps a run off it.
 - `flint login`, `flint share` and `flint forget` ask the user to type a code or `yes`. Let the

@@ -1,6 +1,6 @@
 # Evidence
 
-The files behind every number on the [results](../docs/results.md) page. Result files are JSON, one entry per game, player, setting and seed, with every level's tries, moves and score. To print one as a table:
+The files behind every number on the [results](../docs/results.md) page. The result files of the games are JSON, one entry per game, player, setting and seed, with every level's tries, moves and score. To print one as a table:
 
 ```bash
 uv run python -c "from flint.bench.report import read_results, table; print(table(read_results('evidence/blind2/results.json')))"
@@ -39,4 +39,10 @@ The three sample services of the [software benchmark](../docs/results.md#softwar
 - [brief.md](software/brief.md): the brief the services' author, an AI coding agent, worked from, word for word except an internal note dropped from its first lines.
 - [FINGERPRINTS](software/FINGERPRINTS): the SHA-256 of each service file as frozen on 2026-12-10, before Flint ran on them. `tests/bench/test_software.py` checks the files in the repository still match.
 - [goals.json](software/goals.json) and [goals-short.json](software/goals-short.json): the goal test, after lessons of 1,000 calls and of 150 calls (2 seeds each). For each goal: what FlintAM said, the way it took, its tries and experiments, and whether that was right. Run on 2026-12-25 with version 0.1.13.
-- [goals-spree.json](software/goals-spree.json): goals in Spree 6.1.1, an open-source shop, in a test copy on our own computer. For each goal: how many of its tries there FlintAM remembered, what it said, whether the shop agreed, the way it took, and the way that a later try in the recording had taken. Run on 2026-12-25 with the code as it was a few hours before version 0.1.13. Nine of these goals were asked again with the later code, and went exactly the same way.
+- [goals-spree.json](software/goals-spree.json): goals in Spree 6.1.1, an open-source shop, in a test copy on our own computer. For each goal: how many of its tries there FlintAM remembered, what it said, whether the shop agreed, the way it took, and the way that a later try in the recording had taken. Run on 2026-12-25 with the code as it was a few hours before version 0.1.13. Nine of these goals were asked again with nearly all of the later repairs in, and went exactly the same way.
+- [goals-spree-checks.json](software/goals-spree-checks.json): what stands behind the other sentences about Spree on the results page. The 75 goals of the first test there, FlintAM's way to each of the 41 different goals it reached in the second, made once more without FlintAM, and the nine goals asked again. Run on 2026-12-25.
+- [questions-8-seeds.json](software/questions-8-seeds.json): the question test over eight seeds. Run on 2026-12-24 with version 0.1.11.
+- [release-questions.json](software/release-questions.json): the question test over three seeds, with a second run from memory. Run on 2026-12-15.
+- [release-software.json](software/release-software.json): the bugs that FlintAM and Schemathesis found, over five seeds with 1,000 calls each.
+- [release-experience-3.json](software/release-experience-3.json): learning a third service with the rule shapes of two others, over three seeds.
+- [agent-release.json](software/agent-release.json): the bugs a coding agent found with and without FlintAM's rules file, over three seeds. Run on 2026-12-21 with version 0.1.2. [agent-3-flint.json](software/agent-3-flint.json) and [agent-3-alone.json](software/agent-3-alone.json) hold an earlier run, of 2026-12-10.

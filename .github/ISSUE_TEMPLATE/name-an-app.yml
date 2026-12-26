@@ -8,7 +8,7 @@ body:
       value: |
         If we pick your app, FlintAM learns how its API really behaves and we publish the rules it found, like these for [Gitea](https://flintam.com/learned/gitea/) and [listmonk](https://flintam.com/learned/listmonk/).
 
-        **Already named?** Add a 👍 to it in [the wish list](https://github.com/spanflux/flintam/issues?q=is%3Aissue+is%3Aopen+label%3Aname-an-app+sort%3Areactions-%2B1-desc) instead. The most wanted go first. [Already learned](https://github.com/spanflux/flintam/blob/main/docs/learned-apps.md): Gitea, listmonk, Vikunja, Kimai, Redmine and Directus.
+        **Already named?** Add a 👍 to it in [the wish list](https://github.com/spanflux/flintam/issues?q=is%3Aissue+is%3Aopen+label%3Aname-an-app+sort%3Areactions-%2B1-desc) instead. The most wanted go first. FlintAM has already learned [these apps](https://github.com/spanflux/flintam/blob/main/docs/learned-apps.md).
 
         **What works:** an app with public code and a web API that runs in Docker. We use our own test copy, never a live service.
   - type: input

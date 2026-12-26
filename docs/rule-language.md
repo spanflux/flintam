@@ -1,6 +1,6 @@
 # The grid world and its rule language
 
-FlintAM learns in a world of small grid games. Every game is written in a short rule language, and that is the same language FlintAM uses to hold what it learns. A rule FlintAM learns and a rule in a game are the same kind of thing. That makes two things possible: we can compare what FlintAM learned with the true rules, and when FlintAM rewrites a rule to invent a new game, the result runs straight away.
+FlintAM learns in a world of small grid games. Most of the games are written in a short rule language, and that is the same language FlintAM uses to hold what it learns. A rule FlintAM learns and a rule in a game are the same kind of thing. That makes two things possible: we can compare what FlintAM learned with the true rules, and when FlintAM rewrites a rule to invent a new game, the result runs straight away.
 
 This page describes the world, the rule language and the interface an agent plays through.
 

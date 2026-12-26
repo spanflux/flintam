@@ -28,8 +28,8 @@ Larger pieces anyone can pick up. Open an issue saying you're on it, so two peop
 | Learn effects at a distance, such as portals | FlintAM never learns portals; the explorer does | [known weaknesses](results.md#known-weaknesses) |
 | Make the concept library help from one game to the next | Today starting blank does as well or better | [how FlintAM works](how-flint-works.md) |
 | Build invented levels around the changed rule | Deeper inventions | `flint invent`, [results](results.md) |
-| A spreadsheet adapter | FlintAM learns a sheet's formulas from its inputs and outputs | [Add an adapter](add-an-adapter.md#what-comes-next) |
-| A simulation adapter | FlintAM learns how a simulation's outputs depend on its settings | [Add an adapter](add-an-adapter.md#what-comes-next) |
+| A spreadsheet adapter | FlintAM learns a sheet's formulas from its inputs and outputs | [Add an adapter](add-an-adapter.md#adapters-nobody-has-written-yet) |
+| A simulation adapter | FlintAM learns how a simulation's outputs depend on its settings | [Add an adapter](add-an-adapter.md#adapters-nobody-has-written-yet) |
 | A what-if that changes a case by its fields, not its exact values | Easier rule changes | `parse_change` in `src/flint/tool/whatif.py` |
 
 Changes to how FlintAM learns follow the [rules in Contributing](../CONTRIBUTING.md#the-rules): no tricks for one game, and benchmark numbers before and after.

@@ -20,7 +20,7 @@ FlintAM's rules are explicit and printable, and it keeps a record of what it bel
 
 ## Is it conscious?
 
-FlintAM borrows ideas from the brain's architecture, and its roadmap includes a workspace that focuses on what's new. Whether any machine can have experience is an open scientific question. We don't claim FlintAM does.
+FlintAM borrows ideas from the brain's architecture. Whether any machine can have experience is an open scientific question. We don't claim FlintAM does.
 
 ## Reporting a concern
 

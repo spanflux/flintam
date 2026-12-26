@@ -23,7 +23,7 @@ The tests take about 15 minutes. If they all pass, you're ready. `uv run flint -
 - `rules/`, `model.py`, `engine.py`, `solver.py`: the game rule language, how games run, and the solver that proves a level can be won.
 - `games/`: the games, one `.flint` file each. `codegame.py` holds games written in Python.
 - `records/`: worlds made of records, the language of `behaviour.flint`, and the learner FlintAM uses on services.
-- `tool/`: the `flint learn`, `why`, `what-if`, `diff`, `replay`, `init`, `demo` and `mcp` commands, and the rules and evidence files they write.
+- `tool/`: the `flint learn`, `why`, `what-if`, `goal`, `diff`, `replay`, `init`, `demo` and `mcp` commands, and the rules and evidence files they write.
 - `adapters/`: how FlintAM tries a system; today, services over HTTP. [Adding an adapter](docs/add-an-adapter.md) says how to add one.
 - `hosted/`: memory on the FlintAM mind and the shared library (`flint login`, `share`, `forget`). Not needed for local work.
 - `bench/`: the benchmark and the sample services with planted bugs.
@@ -56,6 +56,5 @@ Before your first pull request is merged, you sign a short contributor agreement
 
 - Write a new game in the [rule language](docs/rule-language.md), check that every level can be won, and report whether FlintAM learns it.
 - Write a game FlintAM can't learn yet, in Python if the rule language can't say it, and describe what it would need.
-- In `flint bench`, the `--thinking` choices repeat the list kept in `flint.agents.connections`; use that list instead.
 - In the language-model player, the prompt says "a new try has just started" at the start of a new level too; make it say which.
 - Add a command that prints one level of a game as text, without playing it, for docs and bug reports.

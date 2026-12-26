@@ -131,7 +131,7 @@ Rules: docs/examples/shop/behaviour.flint
 Evidence: docs/examples/shop/behaviour.evidence.jsonl
 ```
 
-Each surprise names the case FlintAM learned: `refund: case u.role = staff -> 500` means a refund by staff crashes with a 500 when no earlier case of refund applies, and it took 3 calls to get there. A broken expect is a line in `schema.flint` that should always hold, here that stock never goes below zero, and a call broke it.
+Each surprise names the case FlintAM learned: `refund: case u.role = staff -> 500` means a refund by staff crashes with a 500 when no earlier case of refund applies, and FlintAM saw that in 3 calls. A broken expect is a line in `schema.flint` that should always hold, here that stock never goes below zero, and a call broke it.
 
 Then give it a goal. Say what should be true, and FlintAM thinks of a way in the rules it learned, does it, and is done only when the shop itself says so:
 
@@ -192,7 +192,7 @@ For software, a benchmark of three sample services with planted bugs, written bl
 
 ## How it works
 
-FlintAM learns while it plays. When something on screen doesn't match what its rules predicted, it proposes new rules around what changed and keeps the set that explains everything it has seen, with the fewest and simplest rules. It learns what winning looks like the same way, then plans in its own model. To invent, it changes one learned rule, builds new levels that need the change, and keeps the new game only if it can be won, the old game can't win it, and random play rarely does. Language plays no part in its thinking. [How FlintAM works](https://github.com/spanflux/flintam/blob/main/docs/how-flint-works.md) explains it in full, with the ideas from the brain behind it and the earlier work it builds on.
+FlintAM learns while it plays. When something on screen doesn't match what its rules predicted, it proposes new rules around what changed and keeps the set that explains everything it has seen, with the fewest and simplest rules. It learns what winning looks like the same way, then plans in its own model. To invent, it changes one learned rule, builds new levels that need the change, and keeps the new game only if it can be won, the old game can't win it, and random play rarely does. Language plays no part in its thinking. [How FlintAM works](https://github.com/spanflux/flintam/blob/main/docs/how-flint-works.md) explains how it learns games, with the ideas from the brain behind it and the earlier work it builds on.
 
 ## Roadmap
 

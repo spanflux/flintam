@@ -308,7 +308,7 @@ def _cmd_bench_questions(args) -> int:
 
 
 def _cmd_bench_goals(args) -> int:
-    """`flint bench --goals`: a goal for every field of every record in the sample services."""
+    """`flint bench --goals`: a goal for every word, flag and number in the sample services' records."""
     import json
 
     from flint.bench.software.run_goals import run_goals, table
@@ -706,7 +706,7 @@ def main(argv: list[str] | None = None) -> int:
                         "its calls do (free)")
     p.add_argument("--goals", action="store_true",
                    help="goals: FlintAM learns each sample service, then goes after a goal for every "
-                        "field of every record there (free)")
+                        "word, flag and number in the records there (free)")
     p.add_argument("--experience", action="store_true",
                    help="leave one sample service out: does a library of rule shapes from the "
                         "others make learning it faster? (free)")
