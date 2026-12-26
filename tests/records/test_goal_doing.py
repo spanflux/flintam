@@ -11,6 +11,7 @@ from flint.records.goal import Beliefs, believes, parse_goal, parse_records, pur
 from flint.records.lang import parse
 from flint.records.memory import read_memory
 from flint.records.mind import _Mind
+from flint.records.observe import Transition, as_before
 from flint.records.schema import Call, Outcome
 from flint.tool.rulesfile import write_evidence
 
@@ -864,3 +865,39 @@ def test_an_app_that_answers_so_twice_means_it(remember):
     p = go(Overloaded(SHOP, START, "ship", 1_000), memory, "order 1: status = shipped")
     assert p.answer == "none" and "ship" in p.learned
     assert {o.code for t in p.result.tries for c, o in zip(t.calls, t.outcomes) if c.name == "ship"} == {503}
+
+
+STAND_TEXT = """
+world stand
+record user
+  role {member}
+record shelf
+  goods int
+record basket
+  status {open, paid}
+  shelf -> shelf
+call add(shelf s) as user u
+  else -> 201, new basket(status=open, shelf=s)
+call pay(basket b) as user u
+  case b.status = open -> 200, b.status = paid, b.shelf.goods -= 1
+  else -> 409
+"""
+STAND = parse(STAND_TEXT)
+FULL_STAND = {"user": {1: {"role": "member"}}, "shelf": {1: {"goods": 3}}, "basket": {}}
+
+
+def test_a_call_that_makes_nothing_any_more_has_changed(remember):
+    memory = remember(MemoryAdapter(STAND, FULL_STAND), [[call("add", s=1), call("pay", b=1)]])
+    now = parse(STAND_TEXT.replace("-> 201, new basket(status=open, shelf=s)", "-> 201"))
+    p = go(MemoryAdapter(now, FULL_STAND), memory, "shelf 1: goods = 2")
+    assert (p.answer, p.changed) == ("none", ("add",))
+
+
+def test_a_record_it_sees_only_by_looking_closer_is_no_change():
+    """Once it knows that a call makes records its answer doesn't name, it reads more after that call than before."""
+    paid = {"basket": {1: {"status": "paid", "shelf": 1}}}
+    before = {"basket": {1: {"status": "open", "shelf": 1}}}
+    glance = Transition(call("pay", b=1), before, 200, paid, frozenset({("basket", 1)}), 1, 1)
+    closer = replace(glance, after=paid | {"payment": {1: {"amount": 5}}}, touched=glance.touched | {("payment", 1)})
+    assert as_before(glance, closer)
+    assert not as_before(closer, glance)

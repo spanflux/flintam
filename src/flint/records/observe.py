@@ -10,6 +10,7 @@ argument's field (`o.status`), or one step through a reference
 from __future__ import annotations
 
 import itertools
+from collections import Counter
 from collections.abc import Set
 from dataclasses import dataclass, field
 
@@ -37,7 +38,13 @@ def as_before(was: Transition, now: Transition, moving: Set[tuple[str, str]] = f
     def seen(t: Transition, typ: str, rid: int) -> dict | None:
         rec = t.after.get(typ, {}).get(rid)
         return rec and {f: v for f, v in rec.items() if (typ, f) not in moving}
-    return was.code == now.code and all(seen(was, *ref) == seen(now, *ref) for ref in was.touched & now.touched)
+    return (was.code == now.code and not _made(was) - _made(now)
+            and all(seen(was, *ref) == seen(now, *ref) for ref in was.touched & now.touched))
+
+
+def _made(t: Transition) -> Counter[str]:
+    """How many records of each type the call made, as far as it was looked at."""
+    return Counter(typ for typ, rid in t.touched if rid not in t.before.get(typ, {}) and rid in t.after.get(typ, {}))
 
 
 def left_by(t: Transition) -> State:
