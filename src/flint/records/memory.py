@@ -7,7 +7,8 @@ file beside the rules (`behaviour.evidence.jsonl`): its first line holds
 the start state and the system's fingerprint, and each try line gains
 `reads`, one entry per call with the records read back and the records
 touched. From these the transitions Flint learned from are rebuilt
-without calling the system.
+without calling the system. When the system has begun another way since a
+try was made, its line says in `from` what was different then.
 
 A file written before memory existed has no `reads`: its tries load, can
 be replayed, and are never learned from.
@@ -28,13 +29,14 @@ from flint.records.schema import Call, Outcome, Schema, State
 class Read:
     after: State  # the records read back, as read
     touched: frozenset  # every record read or found gone
-    cut: bool  # the read-back was cut short; not learned from
+    cut: bool  # not learned from: the read-back was cut short, or see `outdated`
     aside: dict = field(default_factory=dict)  # records the call changes without naming them
+    outdated: bool = False  # read whole, but the call does something else by now
 
     @classmethod
     def of(cls, d: dict) -> Read:
-        aside = {typ: {int(rid): rec for rid, rec in recs.items()} for typ, recs in d.get("aside", {}).items()}
-        return cls(_state(d["after"]), frozenset((typ, rid) for typ, rid in d["touched"]), d["cut"], aside)
+        return cls(_state(d["after"]), frozenset((typ, rid) for typ, rid in d["touched"]), d["cut"],
+                   _records(d.get("aside", {})), d.get("outdated", False))
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class Episode:
     outcomes: tuple[Outcome, ...]
     reads: tuple[Read, ...] | None  # None for a file from before memory
     broke: str | None = None  # the call whose try broke an expect, if one did
+    start: State | None = None  # what it was made from, when the system has begun another way since
 
     @property
     def learnable(self) -> bool:
@@ -80,10 +83,35 @@ def _state(d: dict) -> State:
     return {typ: {int(rid): dict(rec) for rid, rec in recs.items()} for typ, recs in d.items()}
 
 
-def read_json(t: Transition, cut: bool) -> dict:
+def _records(d: dict) -> dict:
+    """The records of a JSON object, None for each that is gone."""
+    return {typ: {int(rid): rec for rid, rec in recs.items()} for typ, recs in d.items()}
+
+
+def read_json(t: Transition, cut: bool, outdated: bool = False) -> dict:
     d = {"after": _state_json(t.after), "touched": sorted([typ, rid] for typ, rid in t.touched),
-         "cut": cut}
+         "cut": cut, **({"outdated": True} if outdated else {})}
     return {**d, "aside": _state_json(t.aside)} if t.aside else d
+
+
+def from_json(start: State, began: State) -> dict:
+    """The records that were different where a try began, None for each that wasn't there."""
+    out: dict[str, dict] = {}
+    for typ in {*start, *began}:
+        now, then = start.get(typ, {}), began.get(typ, {})
+        if recs := {rid: then.get(rid) for rid in {*now, *then} if now.get(rid) != then.get(rid)}:
+            out[typ] = recs
+    return _state_json(out)
+
+
+def began(start: State, line: dict) -> State | None:
+    """Where the try of a line of the file began, when that wasn't `start`."""
+    if "from" not in line:
+        return None
+    out = _copy(start)
+    for typ, recs in _records(line["from"]).items():
+        out[typ] = {rid: rec for rid, rec in {**out.get(typ, {}), **recs}.items() if rec is not None}
+    return out
 
 
 def _episode_id(line: dict) -> str:
@@ -109,30 +137,35 @@ def read_memory(path: Path) -> Memory:
         reads = None
         if "reads" in d:
             reads = tuple(Read.of(r) for r in d["reads"])
-        episodes.append(Episode(_episode_id(d), d["try"], calls, outcomes, reads, d.get("broke")))
+        episodes.append(Episode(_episode_id(d), d["try"], calls, outcomes, reads, d.get("broke"), began(start, d)))
     return Memory(fp, start, tuple(episodes))
 
 
 def transitions(memory: Memory) -> list[Transition]:
     """The transitions of every learnable episode, rebuilt from the start:
-    each try begins at the start state, and after each call the records read
-    back replace their old values and records found gone are dropped, as
-    Flint's believed state moved during the run. A call whose read-back was
-    cut short is left out, and so is the rest of its try. `at_call` is -1
-    (the call was made in an earlier run)."""
-    out: list[Transition] = []
-    for ep in memory.episodes:
-        if ep.learnable:
-            out += episode_transitions(memory.start, ep, ep.try_n)
-    return out
+    each try begins at the state it was made from, and after each call the
+    records read back replace their old values and records found gone are
+    dropped, as Flint's believed state moved during the run. A call whose
+    read-back was cut short is left out, and so is the rest of its try.
+    `at_call` is -1 (the call was made in an earlier run)."""
+    return [t for ep in memory.episodes if ep.learnable for t in episode_transitions(memory.start, ep, ep.try_n, True)]
 
 
-def episode_transitions(start: State, ep: Episode, try_n: int) -> list[Transition]:
-    """One learnable episode's transitions from `start`, numbered `try_n`."""
+def outdated(memory: Memory) -> set[int]:
+    """Which of these `transitions` are of a call that does something else by now."""
+    reads = [read for ep in memory.episodes if ep.learnable
+             for read in ep.reads[:len(episode_transitions(memory.start, ep, ep.try_n, True))]]
+    return {k for k, read in enumerate(reads) if read.outdated}
+
+
+def episode_transitions(start: State, ep: Episode, try_n: int, past_changes: bool = False) -> list[Transition]:
+    """One learnable episode's transitions from `start`, numbered `try_n`, up
+    to the first call not to learn from. With `past_changes`, a call that does
+    something else by now is among them, and so is what came after it."""
     out: list[Transition] = []
-    state = _copy(start)
+    state = _copy(start if ep.start is None else ep.start)
     for call, outcome, read in zip(ep.calls, ep.outcomes, ep.reads):
-        if read.cut:
+        if read.cut and not (past_changes and read.outdated):
             break
         out.append(Transition(call, state, outcome.code, read.after, read.touched, try_n, -1, read.aside))
         state = left_by(out[-1])

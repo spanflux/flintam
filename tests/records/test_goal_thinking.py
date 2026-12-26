@@ -88,6 +88,21 @@ def test_a_record_that_is_gone_meets_no_condition():
     assert not goal("order 1: status != paid").holds(gone)
 
 
+def test_a_word_that_is_also_the_name_of_its_record_is_a_word():
+    office = parse("""
+world office
+record user
+  role {user, admin}
+call demote(user x) as user u
+  else -> 200, x.role = user
+""")
+    start = {"user": {1: {"role": "admin"}, 2: {"role": "user"}}}
+    g = parse_goal(["user 1: role = user"], office.schema)
+    assert (g.holds(start), g.texts) == (False, ("user 1: role = user",))
+    assert parse_goal(["user 1: role != user"], office.schema).holds(start)
+    assert think(office, start, g).way == (call("demote", 1, x=1),)
+
+
 def test_a_goal_reads_back_as_it_was_written():
     texts = ("order 1: status = paid and gift = false", "order 2: helper is none", "product 7: stock >= 3")
     assert goal(*texts).texts == texts
@@ -225,6 +240,40 @@ call restock(product p, int n) as user u
     assert [(c.name, dict(c.args)) for c in t.way] == [("sell", {"p": 7}), ("restock", {"p": 7, "n": 47})]
 
 
+STORE = parse("""
+world store
+record user
+  role {member}
+record product
+  stock int
+call adjust(product p, int by) as user u
+  else -> 200, p.stock += by
+""")
+SHELF = {"user": {1: {"role": "member"}}, "product": {1: {"stock": 50}}}
+
+
+@pytest.mark.parametrize("text, by", [("product 1: stock = 40", -10), ("product 1: stock < 50", -2), ("product 1: stock = 60", 10)])
+def test_a_number_below_zero_is_one_it_tries_where_the_app_took_one(text, by):
+    took = Transition(call("adjust", 1, p=1, by=-2), SHELF, 200, {"product": {1: {"stock": 48}}}, frozenset({("product", 1)}), 1, -1)
+    assert think(STORE, SHELF, parse_goal([text], STORE.schema), [took]).way == (call("adjust", 1, p=1, by=by),)
+
+
+def test_what_is_too_much_is_taken_away_rather_than_added_below_zero():
+    bank = parse("""
+world bank
+record user
+  role {member}
+record account
+  balance int
+call earn(account a, int n) as user u
+  else -> 200, a.balance += n
+call spend(account a, int n) as user u
+  else -> 200, a.balance -= n
+""")
+    start = {"user": {1: {"role": "member"}}, "account": {1: {"balance": 50}}}
+    assert think(bank, start, parse_goal(["account 1: balance = 40"], bank.schema)).way == (call("spend", 1, a=1, n=10),)
+
+
 def test_only_some_records_means_only_calls_on_those():
     # order 1 alone: pay, ship x 2, refund, close; order 2 and the product stay out
     t = think(SHOP, START, goal("order 1: gift = true"), only=parse_records("order 1", SHOP.schema), steps=1)
@@ -265,6 +314,11 @@ call finish(order o) as user u
   else -> 200, o.done = true
 """)
 OPEN = {"user": {1: {"role": "member"}}, "order": {1: {"done": False}}}
+
+
+def test_the_records_that_its_conditions_lead_to_are_among_them_too():
+    g = goal("order 1: product.stock = 5")
+    assert think(SHOP, START, g, only=parse_records("order 1", SHOP.schema)).way == (call("restock", 1, p=7, n=2),)
 
 
 def test_calls_that_name_no_record_are_left_out_when_only_some_records_count():
@@ -664,3 +718,29 @@ def test_never_seen_to_work_counts_the_records_it_may_use_too():
     only = parse_records("product 7", SHOP.schema)
     seen = [tried("pay", 1, o=1), tried("ship", 2, o=2)]
     assert not_seen_to_work(SHOP.schema, seen, goal("order 1: gift = true"), only) == ["refund", "restock", "close"]
+
+
+def test_a_call_that_made_a_record_most_times_does_so_again():
+    rooms = parse("""
+world rooms
+record user
+  role {member}
+record room
+  open bool
+record note
+  room -> room
+call light(room r) as user u
+  else -> 200, r.open = false
+call book(room r) as user u
+  else -> 201, new note(room=r)
+""")
+    start = {"user": {1: {"role": "member"}}, "room": {1: {"open": True}, 2: {"open": True}, 3: {"open": True}}, "note": {}}
+    book, light = call("book", 1, r=1), lambda r: call("light", 1, r=r)
+    dark = lambda *rs: {**start, "room": {r: {"open": r not in rs} for r in (1, 2, 3)}}
+    made = lambda before, n: Transition(book, before, 201, {"note": {1: {"room": 1}}}, frozenset({("note", 1)}), n, -1)
+    refused = Transition(book, dark(2), 409, {}, frozenset(), 1, -1)
+    # it was refused once, nobody knows why, after the light went out in room 2
+    lived = Beliefs(rooms, start, [refused, made(start, 2), made(dark(3), 3)])
+    assert [code for _, code, *_ in lived.follow((light(3), book))] == [200, 201]
+    assert [code for _, code, *_ in lived.follow((light(2), book))] == [200, 409]
+    assert [code for _, code, *_ in Beliefs(rooms, start, [refused]).follow((light(3), book))] == [200, 409]

@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -5,8 +6,9 @@ import pytest
 
 from flint.adapters.memory import MemoryAdapter
 from flint.bench.services.shop.app import seed
+from flint.records.goal import believes
 from flint.records.lang import format_world, parse
-from flint.records.memory import Memory, read_memory
+from flint.records.memory import Memory, read_memory, transitions
 from flint.records.mind import learn
 from flint.records.schema import Call
 from flint.records.enumerate import small_states
@@ -123,3 +125,72 @@ def test_a_fixed_broken_expect_is_seen_as_a_change(tmp_path):
     r2 = learn(MemoryAdapter(fixed, START), fixed.schema, fixed.expects, seed=0, max_calls=300,
                memory=mem)
     assert "create_order" in r2.changed
+
+
+FULLER = {**START, "product": {**START["product"], 1: {"stock": 8, "active": True}}}
+# an order for less than one is answered with another code, and that is all
+RECODED = TRUE.replace("case qty < 1               -> 400", "case qty < 1               -> 422")
+
+
+@pytest.fixture(scope="module")
+def fuller(first, tmp_path_factory):
+    """The app was learned again after it began with more in stock."""
+    folder = tmp_path_factory.mktemp("fuller")
+    return _memory(_run(TRUE, memory=first[1], start=FULLER, max_calls=100), folder), folder / "e.jsonl"
+
+
+@pytest.fixture(scope="module")
+def recoded(first, tmp_path_factory):
+    """The app was learned again after one of its calls changed."""
+    assert RECODED != TRUE
+    result = _run(RECODED, memory=first[1], max_calls=400)
+    return result, _memory(result, tmp_path_factory.mktemp("recoded"))
+
+
+def _began(memory):
+    out = {}
+    for t in transitions(memory):
+        out.setdefault(t.try_n, t.before)
+    return out
+
+
+def test_a_try_keeps_the_start_it_was_made_from(first, fuller):
+    (r1, _), (again, _) = first, fuller
+    assert again.start == FULLER
+    began = _began(again)
+    assert all(state == (START if n <= len(r1.tries) else FULLER) for n, state in began.items())
+    assert set(began) > set(range(1, len(r1.tries)))
+    # so nothing seems to have happened that didn't
+    assert match(believes(parse(TRUE).schema, again).world) >= match(r1.world)
+
+
+def test_only_what_began_differently_is_written_down(first, fuller, tmp_path):
+    write_evidence(first[0], tmp_path / "e.jsonl", schema=parse(TRUE).schema)
+    assert '"from"' not in (tmp_path / "e.jsonl").read_text()
+    lines = [json.loads(line) for line in fuller[1].read_text().splitlines()]
+    assert lines[1]["from"] == {"product": {"1": {"stock": 5, "active": True}}}
+    assert "from" not in lines[0] and "from" not in lines[-1]
+
+
+def test_a_try_goes_on_keeping_its_own_start(first, fuller, tmp_path):
+    other = {**START, "coupon": {1: START["coupon"][1], 5: {"uses_left": 1}}}
+    began = _began(_memory(_run(TRUE, memory=fuller[0], start=other, max_calls=60), tmp_path))
+    assert began[1] == START and began[len(first[0].tries) + 1] == FULLER and began[max(began)] == other
+
+
+def test_a_changed_call_doesnt_hide_the_calls_after_it(recoded):
+    result, again = recoded
+    assert result.changed == {"create_order"}
+    assert len(transitions(again)) == len(result.transitions) - len(result.cut - result.outdated)
+    beliefs = believes(parse(TRUE).schema, again)
+    for name in ("pay", "ship", "cancel", "refund"):  # what comes after an order
+        assert beliefs.world.rules(name).cases == result.world.rules(name).cases
+    # what the changed call did before is not learned from
+    none = [Call("create_order", (("p", p), ("qty", 0)), 1) for p in (1, 2)]
+    assert {code for call in none for _, code, *_ in beliefs.follow([call])} == {422}
+
+
+def test_learning_again_goes_by_a_try_up_to_the_changed_call(recoded):
+    _, again = recoded
+    known = sum(next((k for k, read in enumerate(ep.reads) if read.cut), len(ep.reads)) for ep in again.episodes if ep.learnable)
+    assert _run(RECODED, memory=again, max_calls=30).recalled == known

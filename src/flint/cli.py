@@ -307,6 +307,21 @@ def _cmd_bench_questions(args) -> int:
     return 0
 
 
+def _cmd_bench_goals(args) -> int:
+    """`flint bench --goals`: a goal for every field of every record in the sample services."""
+    import json
+
+    from flint.bench.software.run_goals import run_goals, table
+
+    services = tuple(s.strip() for s in args.services.split(",") if s.strip())
+    out = run_goals(services, 2 if args.seeds is None else args.seeds, args.max_calls)
+    path = Path(args.out or f"results/software/goals-{_stamp()}.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out, indent=1))
+    print("\n" + table(out) + f"\nSaved: {path}")
+    return 0
+
+
 def _cmd_scoreboard(args) -> int:
     from flint.bench.scoreboard import build
     return build(Path(args.root), args.check)
@@ -326,6 +341,8 @@ def _cmd_bench(args) -> int:
         return 0
     if args.questions or args.memory:
         return _cmd_bench_questions(args)
+    if args.goals:
+        return _cmd_bench_goals(args)
     if args.seeds is None:
         args.seeds = 5
     if args.software:
@@ -588,7 +605,8 @@ def _tool_parsers(sub) -> None:
     p.add_argument("goal", nargs="+", help='what should be true, one text per record, e.g. '
                                            '"order 3: status = refunded and gift = false"')
     p.add_argument("--only", metavar="RECORDS",
-                   help='use only these records and those of the goal, e.g. "order 3, product 1"')
+                   help='use only these records and those of the goal, e.g. "order 3, product 1"; '
+                        "it doesn't limit which user makes the calls")
     p.add_argument("--think", action="store_true", help="only think: say the way and do nothing")
     p.add_argument("--steps", type=int, default=STEPS, help=f"calls it looks ahead (default {STEPS})")
     p.add_argument("--thoughts", type=int, default=THOUGHTS,
@@ -597,6 +615,7 @@ def _tool_parsers(sub) -> None:
                    help=f"things it never tried that it may try when it knows no way (default {EXPERIMENTS}; "
                         "0: only go by what it knows)")
     p.add_argument("--out", metavar="FILE", help="write every thought and everything it did there, as JSON lines")
+    p.add_argument("--local", action="store_true", help="keep memory on this machine for this run, even when signed in")
     _service_options(p, config=True)
     p.set_defaults(run=cmd_goal)
     p = sub.add_parser("mcp", help="serve FlintAM's tools to a coding agent over MCP (stdio)")
@@ -685,6 +704,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--questions", action="store_true",
                    help="the question test: FlintAM learns each sample service, then predicts what "
                         "its calls do (free)")
+    p.add_argument("--goals", action="store_true",
+                   help="goals: FlintAM learns each sample service, then goes after a goal for every "
+                        "field of every record there (free)")
     p.add_argument("--experience", action="store_true",
                    help="leave one sample service out: does a library of rule shapes from the "
                         "others make learning it faster? (free)")
@@ -698,7 +720,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-calls", type=int, default=1_000,
                    help="--software: calls per run, reads included")
     p.add_argument("--seeds", type=int, default=None,
-                   help="games: default 5; --questions: default 3")
+                   help="games: default 5; --questions: default 3; --goals: default 2")
     p.add_argument("--settings", default="library,blank", help="FlintAM's settings")
     p.add_argument("--games", default="test",
                    help="game sets (test, outside, transfer) and game names, comma-separated")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from flint.records.rules import CallRules, Case, Effect, Expect, Test, World
 from flint.records.schema import (
@@ -261,6 +262,13 @@ def _parse_test(schema: Schema, scope: dict, text: str, line: int) -> Test:
     return Test(left, m[2], _checked_value(schema, scope, m[3], line, _words_at(schema, scope, left)))
 
 
+def _own_word(schema: Schema, typ: str, test: Test) -> Test:
+    """In a line about one type of record, its name can be a word of the field on the left: a role
+    called user, not the user."""
+    own = test.right == (typ,) and typ in _words_at(schema, {typ: typ}, test.left)
+    return replace(test, right=typ) if own else test
+
+
 def _parse_tests(schema, scope, text, line) -> tuple[Test, ...]:
     return tuple(
         _parse_test(schema, scope, part, line)
@@ -330,7 +338,7 @@ def _parse_expect(schema, text, line) -> Expect:
     tests = _parse_tests(schema, {typ: typ}, text, line)
     if any(t.left[0] != typ for t in tests):
         raise RecordsParseError("an expect covers one record type", line)
-    return Expect(typ, tests)
+    return Expect(typ, tuple(_own_word(schema, typ, t) for t in tests))
 
 
 def parse_schema(text: str) -> Schema:

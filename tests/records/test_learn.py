@@ -6,7 +6,7 @@ from flint.adapters.memory import MemoryAdapter
 from flint.effort import Effort
 from flint.records.engine import step
 from flint.records.lang import format_case, parse
-from flint.records.learn import learn_call, learn_world, predicts
+from flint.records.learn import in_the_words_of, learn_call, learn_world, predicts
 from flint.records.observe import Transition
 from flint.records.propose import effect_candidates, test_candidates
 from flint.records.rules import Effect, Test
@@ -220,6 +220,29 @@ def test_learn_world_predicts_its_transitions():
     assert learned_world.expects == world.expects
     assert all(predicts(learned_world, t) for t in ts)
     assert learned["pay"].rules.cases[-1].tests == ()  # untried calls still have an else
+
+
+def test_rules_written_before_keep_their_words_while_they_are_right():
+    world = parse(SHOP)
+    ts = cancel_transitions(world)
+    learned = learn_call(world.schema.call("cancel"), ts, world.schema)
+
+    def written(cases):
+        head, rest = SHOP.split("call cancel(order o) as user u\n")
+        return parse(f"{head}call cancel(order o) as user u\n{cases}\n" + rest[rest.index("\ncall "):]).rules("cancel")
+    done = "200, o.status = cancelled, o.product.stock += o.items"
+    same = written(f"  case o.status in {{shipped, cancelled, refunded}} -> 409\n  else -> {done}")
+    assert same.cases != learned.rules.cases
+    kept = in_the_words_of(same, learned, ts, world.schema)
+    assert kept.rules == same
+    late = [i for i, t in enumerate(ts) if t.before["order"][1]["status"] not in ("unpaid", "paid")]
+    assert kept.support == {0: late, 1: [i for i in range(len(ts)) if i not in late]}
+
+    wrong = written(f"  case o.status = shipped -> 409\n  else -> {done}")
+    assert in_the_words_of(wrong, learned, ts, world.schema) is learned
+    # of a call it remembers nothing of, it goes by what it has seen: nothing
+    untried = learn_call(world.schema.call("cancel"), [], world.schema)
+    assert in_the_words_of(same, untried, [], world.schema) is untried
 
 
 def test_learns_true_shop_cancel():

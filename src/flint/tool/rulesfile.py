@@ -17,7 +17,7 @@ from importlib import metadata
 from pathlib import Path
 
 from flint.records.lang import format_tests, format_world, parse
-from flint.records.memory import Read, fingerprint, read_json
+from flint.records.memory import Read, began, fingerprint, from_json, read_json
 from flint.records.mind import LearnResult, Surprise
 from flint.records.rules import Expect, World
 from flint.records.schema import Call, Outcome, Schema, State
@@ -154,19 +154,44 @@ def write_evidence(result: LearnResult, path: Path, schema: Schema | None = None
     Path(path).write_text("".join(line + "\n" for line in lines))
 
 
-def append_evidence(result: LearnResult, path: Path, schema: Schema, after: int) -> None:
-    """Add the tries numbered past `after`; every line that is there stays as it is."""
+def append_evidence(result: LearnResult, path: Path, schema: Schema, after: int) -> dict[int, int]:
+    """Add the tries numbered past `after`, with the numbers that come next; every line that is
+    there stays as it is. A try whose calls all did what they did the last time shows nothing new
+    and isn't added. Returns the number under which each of these tries can be found now."""
     old = Path(path).read_text()
-    lines = _try_lines(result, schema, after)
-    Path(path).write_text(old + "\n" * (not old.endswith("\n")) + "".join(line + "\n" for line in lines))
+    lines = [json.loads(line) for line in old.splitlines() if line.strip()]
+    top = max((line["try"] for line in lines if "try" in line), default=0)
+    last = {calls: (did, line["try"]) for line in lines if "try" in line for calls, did in _shows(line)}
+    found, new = {}, ""
+    for line in map(json.loads, _try_lines(result, schema, after)):
+        shows = _shows(line)
+        if any(calls not in last or last[calls][0] != did for calls, did in shows):
+            top += 1
+            last.update({calls: (did, top) for calls, did in shows})
+            new += json.dumps({**line, "try": top}, separators=(",", ":")) + "\n"
+        found[line["try"]] = last[shows[-1][0]][1]
+    if new:
+        Path(path).write_text(old + "\n" * (not old.endswith("\n")) + new)
+    return found
+
+
+def _shows(line: dict) -> list[tuple[str, str]]:
+    """For each call of a try's line: the calls up to it, with where they began and whether what it
+    did was read whole, and what they did."""
+    calls, reads, broke = line["calls"], line.get("reads", []), line.get("broke")
+    return [(json.dumps([line.get("from"), calls[:k], [read["cut"] for read in reads[k - 1:k]]], sort_keys=True),
+             json.dumps([line["outcomes"][:k], reads[:k], broke if k == len(calls) else None], sort_keys=True))
+            for k in range(1, len(calls) + 1)]
 
 
 def _try_lines(result: LearnResult, schema: Schema | None, after: int = 0) -> list[str]:
     tests, lines = set(result.tests), []
     broke = {s.try_n: s.call for s in result.surprises if s.kind == "broken" and s.try_n}
     by_try: dict[int, list[dict]] = {}
+    where: dict[int, State] = {}  # each try began
     for k, t in enumerate(result.transitions):
-        by_try.setdefault(t.try_n, []).append(read_json(t, k in result.cut))
+        by_try.setdefault(t.try_n, []).append(read_json(t, k in result.cut, k in result.outdated))
+        where.setdefault(t.try_n, t.before)
     for t in result.tries:
         if t.n <= after:
             continue
@@ -179,6 +204,8 @@ def _try_lines(result: LearnResult, schema: Schema | None, after: int = 0) -> li
             line["reads"] = by_try.get(t.n, [])
             if t.n in broke:
                 line["broke"] = broke[t.n]
+            if other := from_json(result.start, where.get(t.n, result.start)):
+                line["from"] = other
         lines.append(json.dumps(line, separators=(",", ":")))
     return lines
 
@@ -196,7 +223,7 @@ def read_evidence(path: Path) -> list[Try]:
         outcomes = [Outcome(o["code"], None, tuple(o["created"]) if o["created"] else None)
                     for o in d["outcomes"]]
         reads = tuple(Read.of(r) for r in d["reads"]) if "reads" in d else None
-        tries.append(Try(d["try"], calls, outcomes, d["test"], reads, start))
+        tries.append(Try(d["try"], calls, outcomes, d["test"], reads, began(start, d) or start))
     return tries
 
 

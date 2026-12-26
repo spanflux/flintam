@@ -16,6 +16,8 @@ from flint.records.mind import learn
 from flint.tool.goal import save
 from flint.tool.rulesfile import read_evidence, read_rules, write_evidence, write_rules
 
+from flint.hosted.sync import Copy, Remote
+
 from test_commands import WORDS, learned_service, service_folder  # noqa: F401 (a fixture)
 from toolworlds import ROOT, TINY, _load
 
@@ -128,11 +130,15 @@ def test_no_way(learned_service, capsys):
     assert files(folder) == before
 
 
-def _never_restocked(folder):
-    """The same evidence without a single restock."""
+def _never(folder, call):
+    """The same evidence without a single one of these calls."""
     path = folder / "behaviour.evidence.jsonl"
     lines = path.read_text().splitlines(keepends=True)
-    path.write_text(lines[0] + "".join(x for x in lines[1:] if '"restock"' not in x))
+    path.write_text(lines[0] + "".join(x for x in lines[1:] if f'"{call}"' not in x))
+
+
+def _never_restocked(folder):
+    _never(folder, "restock")
 
 
 def test_when_it_knows_no_way_it_tries_what_it_never_tried(learned_service, capsys):
@@ -202,6 +208,18 @@ def test_not_sure_when_it_couldnt_look_far_enough(learned_service, capsys):
             "Raise them with --thoughts, or name the records it may use with --only.\n") in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("more, thinks", [([], "flint.records.goal.think"), (["--think"], "flint.tool.goal.think"),
+                                          (["--think"], "flint.tool.goal.believes"), ([], "flint.records.mind._Mind.recall")])
+def test_stopped_while_it_thinks_it_says_only_that(learned_service, capsys, monkeypatch, more, thinks):
+    running, folder, _ = learned_service
+
+    def stopped(*_, **__):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(thinks, stopped)
+    assert main(["goal", "product 1: price = 5", "--config", str(folder), *more]) == 1
+    assert capsys.readouterr().out.endswith("It isn't sure: you stopped it.\n")
+
+
 def test_only_thinking_touches_nothing(learned_service, capsys):
     running, folder, _ = learned_service
     before = files(folder)
@@ -243,6 +261,50 @@ def test_when_the_app_does_something_else_it_learns_that(learned_service, capsys
     for line in (r"-- behaviour\.flint: learned by FlintAM .*", r"-- seed 0, ", r"--   \d+ invented tests? in .*"):
         assert re.findall(line, after[0]) == re.findall(line, rules) != []
     assert not WORDS.search(out)
+
+
+def _write(rules, call, cases):
+    """Give a call other cases in the rules file."""
+    text = rules.read_text()
+    old = re.search(rf"^call {call}\(.*\n((?:  .*\n)+)", text, re.M)[1]
+    rules.write_text(text.replace(old, "".join(f"  {case}\n" for case in cases)))
+
+
+def test_the_rules_it_learned_nothing_about_stay_word_for_word(learned_service, capsys):
+    running, folder, _ = learned_service
+    rules = folder / "behaviour.flint"
+    made = "p.stock -= qty, new order(status=unpaid, coupon=coupon, items=qty, product=p)"
+    # it says the same as the rule there, in other words
+    _write(rules, "create_order", ["case qty < 1 -> 400", "case p.stock < qty -> 409", f"else -> 201, {made}"])
+    before = read_rules(rules)
+    running.shop.world = parse(FULL_SHELF)
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 0
+    assert "What it learned about restock:\n" in capsys.readouterr().out
+    now = read_rules(rules)
+    assert [r.sig.name for r in now.calls if r.cases != before.rules(r.sig.name).cases] == ["restock"]
+    block = re.search(r"^call create_order\(.*\n((?:  .*\n)+)", rules.read_text(), re.M)[1]
+    assert len(re.findall(r"-- seen in tries [\d, ]+ \(\d+ calls?\)\. Rerun: flint replay \d+$", block, re.M)) == 3
+
+
+def test_a_rule_in_the_file_that_its_memory_contradicts_doesnt_count(learned_service, capsys):
+    running, folder, _ = learned_service
+    _write(folder / "behaviour.flint", "restock", ["else -> 403"])
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder), "--think"]) == 0
+    assert "restock(p=2, n=5) as user#2 -> 200" in capsys.readouterr().out
+
+
+def test_it_thinks_with_the_words_of_the_file(learned_service, capsys):
+    running, folder, _ = learned_service
+    most = max(dict(c.args)["n"] for t in read_evidence(folder / "behaviour.evidence.jsonl")
+               for c, o in zip(t.calls, t.outcomes) if c.name == "restock" and o.code == 200)
+    goal = ["goal", f"product 2: stock = {most + 1}", "--config", str(folder), "--think"]
+    assert main(goal) == 0
+    assert f"n={most + 1})" in capsys.readouterr().out
+    # a limit that it never went past fits all it remembers
+    _write(folder / "behaviour.flint", "restock", ["case u.role = customer -> 403", f"case n > {most} -> 400", "else -> 200, p.stock += n"])
+    assert main(goal) == 0
+    out = capsys.readouterr().out
+    assert f"n={most + 1})" not in out and out.count("restock(p=2, n=") == 2
 
 
 def test_the_header_counts_its_calls_and_tries(learned_service, capsys):
@@ -398,12 +460,13 @@ def test_the_file_goes_by_what_the_same_steps_did_before(learned_service, tmp_pa
 
 def test_a_step_on_the_way_that_did_nothing_this_time_is_named(learned_service, capsys):
     running, folder, _ = learned_service
-    _never_restocked(folder)
+    _never(folder, "cancel")
     assert TRUE.count(", p.stock -= qty") == 1 and "case p.stock >= qty -> 201, new order(" in TRUE
     running.shop.world = parse(TRUE.replace("case p.stock >= qty -> 201, new order(status=unpaid, coupon=coupon, "
                                             "items=qty, product=p), p.stock -= qty", "case p.stock >= qty -> 202"))
+    _starts_with(running, {"stock": 3, "price": 11})  # a start it doesn't remember, so there is nothing to compare it with
     assert main(["goal", "product 1: price = 5", "--config", str(folder), "--steps", "2"]) == 1
-    assert re.search(r"\n  \d+\. .*, after create_order\(.*\) as user#\d -> \d+: .*\n"
+    assert re.search(r"\n  \d+\. cancel\(o=1\) .*, after create_order\(.*\) as user#\d -> \d+: .*\n"
                      r"create_order\(.*\) as user#\d did nothing this time\. That is new to it, so it thinks again\.\n",
                      capsys.readouterr().out)
 
@@ -525,3 +588,265 @@ def test_a_surprise_goes_on_naming_the_tries_of_the_file(tmp_path):
     new = (tmp_path / "behaviour.flint").read_text()
     named = r"--   order .*the other order is try .*"
     assert re.findall(named, new) == re.findall(named, old) != []
+
+
+def test_rules_that_foresaw_what_happened_stay_as_they_are(learned_service, capsys):
+    # the same rules can be worded in more than one way, and new tries can bring up another
+    running, folder, _ = learned_service
+    rules = (folder / "behaviour.flint").read_text()
+    assert main(["goal", "product 1: price = 5", "--config", str(folder)]) == 1
+    out = capsys.readouterr().out
+    assert "It tried 20 things it had never tried" in out
+    assert "What it learned" not in out and out.endswith("the rules stay as they were.\n")
+    assert (folder / "behaviour.flint").read_text() == rules
+
+
+MORE_IN_STOCK = {"stock": 5, "price": 10}
+
+
+def _starts_with(running, record):
+    reset = running.shop.reset
+
+    def fuller():
+        reset()
+        running.shop.state["product"][1] = dict(record)
+    running.shop.reset = fuller
+    fuller()
+
+
+def test_a_start_that_changed_teaches_nothing_wrong(learned_service, capsys):
+    running, folder, _ = learned_service
+    _starts_with(running, MORE_IN_STOCK)
+    assert main(["learn", str(folder), "--max-calls", "200"]) == 0
+    rules = (folder / "behaviour.flint").read_text()
+    capsys.readouterr()
+    assert main(["goal", "product 1: stock = 4", "--config", str(folder)]) == 0
+    out = capsys.readouterr().out
+    assert "Done after 1 try." in out and "What it learned" not in out
+    assert (folder / "behaviour.flint").read_text() == rules
+
+
+def test_a_call_that_changed_costs_the_others_nothing(learned_service, capsys):
+    running, folder, _ = learned_service
+    running.shop.world = parse((TINY / "true.flint").read_text().replace("case qty < 1        -> 400", "case qty < 1        -> 422"))
+    assert main(["learn", str(folder), "--max-calls", "300"]) == 0
+    assert "changed: create_order" in capsys.readouterr().out
+    rules = (folder / "behaviour.flint").read_text()
+    known = sum(sum(not read.cut or read.outdated for read in t.reads) for t in read_evidence(folder / "behaviour.evidence.jsonl"))
+    assert main(["goal", "product 1: price = 5", "--config", str(folder)]) == 1
+    out = capsys.readouterr().out
+    assert f"Recalled {known} calls" in out
+    assert "What it learned" not in out
+    assert (folder / "behaviour.flint").read_text() == rules
+
+
+def test_a_broken_expect_is_said_and_kept(learned_service, capsys):
+    running, folder, _ = learned_service
+    schema = folder / "schema.flint"
+    schema.write_text(schema.read_text() + "\nexpect product.stock >= 0\n")
+    assert main(["goal", "product 2: stock = -5", "--config", str(folder)]) == 0
+    out = capsys.readouterr().out
+    assert "\nBroken: expect product.stock >= 0: restock.\n" in out
+    assert out.endswith("behaviour.flint says what it learned.\n")
+    lines = [json.loads(line) for line in (folder / "behaviour.evidence.jsonl").read_text().splitlines()]
+    first = next(line["try"] for line in lines[1:] if [c["args"].get("n") for c in line["calls"]] == [-5])
+    assert f"broken     expect product.stock >= 0: restock (try {first})" in (folder / "behaviour.flint").read_text()
+    assert [line["try"] for line in lines[1:] if line.get("broke") == "restock"] == [first]
+
+
+@pytest.mark.parametrize("calls", ["12", "60"])
+def test_the_file_has_the_try_that_was_cut_short_too(learned_service, tmp_path, capsys, calls):
+    running, folder, _ = learned_service
+    _never_restocked(folder)
+    n = max(t.n for t in read_evidence(folder / "behaviour.evidence.jsonl"))
+    goal = ["product 1: stock = 2", "product 1: price = 5" if calls == "60" else "product 2: stock = 5"]
+    main(["goal", *goal, "--config", str(folder), "--max-calls", calls, "--out", str(tmp_path / "out.jsonl")])
+    lines = [json.loads(line) for line in (tmp_path / "out.jsonl").read_text().splitlines()]
+    told: dict = {}
+    for line in lines:
+        if "try" in line:
+            told.setdefault(line["try"], []).append((line["call"]["name"], *line["call"]["args"].items(), line["call"]["caller"]))
+    kept = [[(c.name, *c.args, c.caller) for c in t.calls] for t in read_evidence(folder / "behaviour.evidence.jsonl") if t.n > n]
+    # a try that is the beginning of another one shows nothing new
+    assert kept and all(calls in kept or any(calls == k[:len(calls)] for k in kept) for calls in told.values())
+    assert kept[-1] in told.values() and len(told) == lines[-1]["tries"]
+
+
+def test_an_app_that_stops_answering_at_its_first_call_leaves_the_files_as_they_were(learned_service, capsys, monkeypatch):
+    running, folder, _ = learned_service
+    before = files(folder)
+    dispatch = running.shop.dispatch
+
+    def until_then(method, path, *more):
+        running.shop.breaks_off = method == "POST" and "reset" not in path
+        return dispatch(method, path, *more)
+    monkeypatch.setattr(running.shop, "dispatch", until_then)
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 1
+    out = capsys.readouterr().out
+    assert "It isn't sure: the app stopped answering" in out
+    assert files(folder) == before and "behaviour.evidence.jsonl now" not in out
+
+
+def test_a_file_that_cant_be_written_is_said_before_anything_is_done(learned_service, tmp_path, capsys):
+    running, folder, _ = learned_service
+    asked = len(running.shop.requests)
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder), "--out", str(tmp_path)]) == 2
+    assert capsys.readouterr().err == f"flint: can't write {tmp_path}: Is a directory\n"
+    assert len(running.shop.requests) == asked
+
+
+def test_an_app_that_changed_since_keeps_its_memory(learned_service, capsys):
+    running, folder, _ = learned_service
+    goal = ["goal", "product 2: stock = 5", "--config", str(folder)]
+    assert main(goal) == 0
+    before, _ = files(folder), capsys.readouterr()
+    true = (TINY / "true.flint").read_text()
+    running.shop.world = parse(true.replace("-> 200, p.stock += n", "-> 409"))
+    assert main(goal) == 1
+    out = capsys.readouterr().out
+    assert out.endswith("restock no longer does what FlintAM remembered, so nothing of this was kept. "
+                        "flint learn finds out what changed.\n")
+    assert "What it learned" not in out
+    assert files(folder) == before
+    assert main(["replay", "--all", "--config", str(folder)]) == 1
+    running.shop.world = parse(true)
+    assert main(["replay", "--all", "--config", str(folder)]) == 0
+
+
+def test_the_same_goal_again_adds_nothing(learned_service, capsys):
+    running, folder, _ = learned_service
+    goal = ["goal", "product 2: stock = 5", "--config", str(folder)]
+    assert main(goal) == 0
+    kept, _ = files(folder), capsys.readouterr()
+    assert main(goal) == 0
+    assert capsys.readouterr().out.endswith("It did nothing new, so its memory stays as it was.\n")
+    assert files(folder) == kept
+
+
+def test_what_the_last_time_didnt_show_is_new_again(learned_service, capsys):
+    running, folder, _ = learned_service
+    # 5 at once gave 5, and then once 71; today it is 5 again
+    evidence, five = folder / "behaviour.evidence.jsonl", {"name": "restock", "args": {"p": 2, "n": 5}, "caller": 2}
+    n = max(t.n for t in read_evidence(evidence))
+    with evidence.open("a") as f:
+        for k, stock in enumerate((5, 71), 1):
+            read = {"after": {"product": {"2": {"price": 5, "stock": stock}}}, "touched": [["product", 2]], "cut": False}
+            f.write(json.dumps({"try": n + k, "test": False, "calls": [five], "reads": [read],
+                                "outcomes": [{"code": 200, "created": None}]}) + "\n")
+    goal = ["goal", "product 2: stock = 71", "--config", str(folder)]
+    assert main(goal) == 0
+    assert "Done after 2 tries." in capsys.readouterr().out
+    assert main(goal) == 0
+    assert "Done after 1 try." in capsys.readouterr().out
+
+
+def test_the_beginning_of_a_try_it_remembers_is_nothing_new(learned_service, capsys):
+    running, folder, _ = learned_service
+    order = {"name": "create_order", "args": {"p": 1, "qty": 1, "coupon": True}, "caller": 1}
+    evidence = folder / "behaviour.evidence.jsonl"
+    begun = [t for t in map(json.loads, evidence.read_text().splitlines()[1:]) if t["calls"][0] == order]
+    assert [(len(t["calls"]), t["reads"][0]["cut"]) for t in begun] == [(2, False), (1, True)]  # the budget ran out then
+    kept = files(folder)
+    assert main(["goal", "product 1: stock = 2", "--config", str(folder)]) == 0
+    out = capsys.readouterr().out
+    assert "  1. create_order(p=1, qty=1, coupon=true) as user#1 -> 201" in out
+    assert out.endswith("It did nothing new, so its memory stays as it was.\n")
+    assert files(folder) == kept
+
+
+def test_only_the_tries_that_are_new_are_added(learned_service, capsys):
+    running, folder, _ = learned_service
+    _never_restocked(folder)
+    n = max(t.n for t in read_evidence(folder / "behaviour.evidence.jsonl"))
+    assert main(["goal", "product 1: stock = 4", "--config", str(folder)]) == 0
+    out = capsys.readouterr().out
+    lines = [json.loads(line) for line in (folder / "behaviour.evidence.jsonl").read_text().splitlines()][1:]
+    new = [line for line in lines if line["try"] > n]
+    assert [line["try"] for line in new] == list(range(n + 1, n + 1 + len(new)))
+    seen = [json.dumps({k: v for k, v in line.items() if k != "try"}) for line in lines]
+    assert len(set(seen[-len(new):])) == len(new)
+    assert f"Tries {n + 1} to {n + len(new)} are in behaviour.evidence.jsonl now" in out
+
+
+@pytest.mark.parametrize("think", [True, False])
+def test_rules_that_cant_be_read_back_dont_stop_it(learned_service, capsys, think):
+    # a rule that makes two records is written down and can't be read back
+    running, folder, _ = learned_service
+    rules = folder / "behaviour.flint"
+    text = rules.read_text()
+    made = re.search(r", new order\([^)]*\)", text)[0]
+    rules.write_text(text.replace(made, made + made, 1))
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder), *["--think"] * think]) == 0
+    assert ("Nothing was done" if think else "Done after 1 try.") in capsys.readouterr().out
+
+
+class Store(Remote):
+    """The shared memory of one system, in memory."""
+
+    def __init__(self):
+        super().__init__(None)
+        self.copies = []
+
+    def latest(self):
+        return self.copies[-1] if self.copies else None
+
+    def remember(self, rules, episodes):
+        self.copies.append(Copy(len(self.copies) + 1, rules, episodes))
+        return len(self.copies)
+
+
+@pytest.fixture
+def signed_in(monkeypatch):
+    store = Store()
+    monkeypatch.setattr("flint.hosted.sync.connect", lambda name, fp: store)
+    return store
+
+
+def test_a_goal_keeps_the_shared_memory_in_step(learned_service, signed_in, tmp_path, capsys):
+    running, here, _ = learned_service
+    (tmp_path / "b").mkdir()
+    there = service_folder(tmp_path / "b", running.url)
+    learn_there = ["learn", str(there), "--max-calls", "100", "--private"]
+    assert main(["learn", str(here), "--max-calls", "100", "--private"]) == 0
+    assert len(signed_in.copies) == 1
+    capsys.readouterr()
+
+    assert main(["goal", "product 2: stock = 5", "--config", str(here)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("Hosted memory: up to date.\nGoal: ")
+    assert out.endswith("Hosted memory: saved as version 2.\n")
+    assert main(learn_there) == 0
+    assert "Hosted memory: took version 2." in capsys.readouterr().out
+    assert len(signed_in.copies) == 3
+
+    assert main(["goal", "product 2: stock = 5", "--config", str(here)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("Hosted memory: took version 3.\n")
+    assert "It remembers a way that got there:" in out and "saved as" not in out
+    assert len(signed_in.copies) == 3
+
+
+def test_a_new_machine_goes_after_a_goal_with_the_shared_memory(learned_service, signed_in, tmp_path, capsys):
+    running, here, _ = learned_service
+    assert main(["learn", str(here), "--max-calls", "100", "--private"]) == 0
+    (tmp_path / "b").mkdir()
+    there = service_folder(tmp_path / "b", running.url)
+    capsys.readouterr()
+    assert main(["goal", "product 2: stock = 5", "--config", str(there)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("Hosted memory: took version 1.\nGoal: ") and "Done after 1 try." in out
+
+
+@pytest.mark.parametrize("more", ["--local", "--think"])
+def test_a_goal_that_stays_here_asks_for_no_shared_memory(learned_service, signed_in, monkeypatch, capsys, more):
+    running, folder, _ = learned_service
+    monkeypatch.setattr("flint.hosted.sync.connect", lambda name, fp: pytest.fail("asked"))
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder), more]) == 0
+    assert "Hosted" not in capsys.readouterr().out
+
+
+def test_not_signed_in_a_goal_says_nothing_about_it(learned_service, monkeypatch, capsys):
+    running, folder, _ = learned_service
+    monkeypatch.setattr("flint.hosted.sync.connect", lambda name, fp: None)
+    assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 0
+    assert "igned in" not in capsys.readouterr().out

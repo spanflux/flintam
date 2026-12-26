@@ -149,7 +149,7 @@ def push(remote: Remote, folder: Path, evidence: str, rules: str) -> str:
     if last is not None and last.version > have:
         return (f"Hosted memory: not saved: version {last.version} came from another machine "
                 f"after this folder last synced. This folder's memory stays here; to take "
-                f"version {last.version} instead, move this folder's {evidence} away and run again.")
+                f"version {last.version} instead, move {evidence} and {rules} out of this folder and run again.")
     episodes = [json.loads(line) for line in (folder / evidence).read_text().splitlines() if line.strip()]
     v = remote.remember((folder / rules).read_text(), episodes)
     _mark(folder, v, _digest(folder, evidence, rules))

@@ -34,9 +34,9 @@ from flint.records.experiment import (
     targets,
 )
 from flint.records.lang import format_case, format_tests
-from flint.records.learn import Learned, learn_call, predicts
+from flint.records.learn import Learned, in_the_words_of, learn_call, predicts
 from flint.records.memory import Memory, episode_transitions
-from flint.records.observe import Transition, left_by
+from flint.records.observe import Transition, as_before, left_by
 from flint.records.orders import SEEN, candidates, differences, ends, found, lost, reach
 from flint.records.rewrite import SAME, expect_search, invented, met, system_sequences
 from flint.records.rules import Expect, World
@@ -104,6 +104,7 @@ class LearnResult:
     further: dict[str, tuple[str, ...]] = field(default_factory=dict)  # call -> the types it changes unnamed
     makes: dict[str, tuple[str, ...]] = field(default_factory=dict)  # call -> the types it makes unnamed
     unchecked: tuple[Expect, ...] = ()  # expects whose records were never read after a call
+    outdated: frozenset[int] = frozenset()  # those of `cut` that a call did before it changed
 
 
 def _show(call: Call, state: State, schema: Schema) -> str:
@@ -165,7 +166,9 @@ class _Mind:
         self.resets0 = adapter.resets
         self.start: State = {}
         self.transitions: list[Transition] = []
-        self.cut: set[int] = set()  # transitions whose read-back the budget cut short
+        self.cut: set[int] = set()  # transitions whose read-back the budget cut short, and the outdated ones
+        self.outdated: set[int] = set()  # those remembered of a call that does something else by now
+        self.did: dict[tuple[Call, ...], list[Transition]] | None = None  # what the last of these calls did, as remembered
         self.recalled = 0  # transitions recalled from memory come first
         self.prior: list[Target] = []  # experiments from the shapes of earlier systems, first
         self.watch: Callable[[World, int], None] | None = None
@@ -227,6 +230,17 @@ class _Mind:
         reach changes mostly with these, so an unreachable target is planned
         again only when they change."""
         return tuple(tuple(case.effects for case in rules.cases) for rules in self.world.calls)
+
+    def go_back_to(self, learned: dict[str, Learned]) -> None:
+        """Go by these rules again."""
+        self.learned = {**self.learned, **learned}
+        self.world = self._build()
+
+    def go_by(self, written: World) -> None:
+        """Go by rules that were written down, where what it learned foresees no more than they do."""
+        evidence = self.evidence()
+        self.go_back_to({name: in_the_words_of(written.rules(name), learned, evidence, self.schema)
+                         for name, learned in self.learned.items()})
 
     def _learn_all(self) -> tuple[World, dict[str, Learned]]:
         evidence = self.evidence()
@@ -411,9 +425,10 @@ class _Mind:
                 if cut is None and self.unlinked and 200 <= out.code < 300:
                     cut = self._look_unlinked(call, state, new_state, touched, aside, watch)
             if cut is None and seek:
-                there, cut = self._look_at_goal(call, state, touched, aside, seek)
+                read = Transition(call, state, out.code, copy.deepcopy(after), frozenset(touched), n, at)
+                there, cut = self._look_at_goal(call, state, after, touched, aside, seek)
             t = Transition(call, state, out.code, after, frozenset(touched), n, at, aside)
-            if aside:
+            if aside or seek:
                 new_state = left_by(t)
             self.transitions.append(t)
             ok = predicts(self.world, t)
@@ -438,6 +453,8 @@ class _Mind:
                 if isinstance(cut, AdapterError):
                     raise cut
                 raise BudgetSpent("budget spent while reading back")
+            if seek:
+                self._compare(tuple(tr.calls), read, t)
             if not ok:
                 self.relearn(call.name)
                 left = [self._as_made(c, ids) for c in calls[len(tr.calls):]]
@@ -581,25 +598,59 @@ class _Mind:
             self.unlinked_read.add(typ)
         return None
 
-    def _look_at_goal(self, call: Call, state: State, touched: set[Ref], aside: State,
+    def _look_at_goal(self, call: Call, state: State, after: State, touched: set[Ref], aside: State,
                       seek: Callable[[], tuple[dict[Ref, dict | None], bool]]) -> tuple[bool, Exception | None]:
-        """Read the goal's records. What the call changed of those that weren't
-        read yet is added to `aside`. Returns whether the goal is reached, and
-        what cut it short, if anything."""
+        """Read the goal's records. Of one that was read already, what the app
+        says now counts: something may have gone on in the background. What a
+        refusal did to a record that the call names is the call's own doing.
+        What changed of the others is added to `aside`. Returns whether the
+        goal is reached, and what cut it short, if anything."""
         try:
             now, there = seek()
         except (BudgetSpent, AdapterError) as e:
             return False, e
+        named = {(p.type, dict(call.args).get(p.name)) for p in self.schema.call(call.name).params if p.kind == "record"}
         for (typ, rid), rec in now.items():
             old = state.get(typ, {}).get(rid)
-            if (typ, rid) in touched or rid in aside.get(typ, {}) or rec == old:
+            if (typ, rid) in touched or (typ, rid) in named and rec != old:
+                touched.add((typ, rid))
+                after.setdefault(typ, {}).pop(rid, None)
+                if rec is not None:
+                    after[typ][rid] = rec
+                continue
+            seen = rid in aside.get(typ, {})
+            if rec == old and not seen:
                 continue
             aside.setdefault(typ, {})[rid] = rec
+            if seen:
+                continue
             if old is None:
                 self.makes.setdefault(call.name, set()).add(typ)
             else:
                 self._goes_further(call, typ, old)
         return there, None
+
+    def _compare(self, way: tuple[Call, ...], read: Transition, looked: Transition) -> None:
+        """Whether the last call of `way` did what it did when the same calls were made from the
+        same start before, by what was `read` back or by what it `looked` like a moment later. If
+        not, the system changed, and what is remembered of that call is set aside."""
+        if self.did is None:
+            self.did, made, at = {}, (), None
+            for k, t in enumerate(self.transitions[:self.recalled]):
+                made, at = (made if t.try_n == at else ()) + (t.call,), t.try_n
+                if k not in self.cut:
+                    self.did.setdefault(made, []).append(t)
+        before = [t for t in self.did.get(way, ()) if t.before == read.before]
+        name = read.call.name
+        if before and name not in self.changed and not any(as_before(t, now) for t in before for now in (read, looked)):
+            self.say(f"{name} no longer does what FlintAM remembered.")
+            self._set_aside(name)
+
+    def _set_aside(self, name: str) -> None:
+        """The call changed: what is remembered of it stays in the memory and teaches nothing."""
+        self.changed.add(name)
+        self.outdated |= {k for k in range(self.recalled) if self.transitions[k].call.name == name}
+        self.cut |= self.outdated
 
     def _tied(self, call: Call, typ: str, rec: dict) -> frozenset[str]:
         """The record's reference fields that name one of the call's arguments."""
@@ -940,10 +991,12 @@ class _Mind:
             if own and not left[desc] and desc not in made:
                 self.dropped.append((desc, why[desc]))
 
-    def recall(self, memory: Memory) -> None:
+    def recall(self, memory: Memory, past_changes: bool = False) -> None:
         """Take every learnable episode of `memory` as an earlier try, before
         any try of this run, and learn from them. An episode with a call the
-        schema no longer has is left out."""
+        schema no longer has is left out. With `past_changes`, it goes by what
+        came after a call that does something else by now too, for a run that
+        doesn't learn the whole system again."""
         names = {s.name for s in self.schema.calls}
         for ep in memory.episodes:
             if not ep.learnable or any(c.name not in names for c in ep.calls):
@@ -953,9 +1006,11 @@ class _Mind:
             if ep.broke:
                 self.recalled_broke[n] = ep.broke
             first = len(self.transitions)
-            self.transitions += episode_transitions(memory.start, ep, n)
+            self.transitions += episode_transitions(memory.start, ep, n, past_changes)
+            self.outdated |= {first + k for k, read in enumerate(ep.reads[:len(self.transitions) - first]) if read.outdated}
+            self.cut |= self.outdated
             self._doubts(first)  # what each call was seen to change itself
-            for t in self.transitions[first:]:
+            for t in (t for k, t in enumerate(self.transitions[first:], first) if k not in self.outdated):
                 for typ, recs in t.aside.items():
                     for rid, rec in recs.items():
                         if rid not in t.before.get(typ, {}):
@@ -964,7 +1019,7 @@ class _Mind:
                         elif rec != t.before[typ][rid]:
                             self._goes_further(t.call, typ, t.before[typ][rid])
         self.recalled = len(self.transitions)
-        self.remembered = {t.call.name for t in self.transitions}
+        self.remembered = {t.call.name for k, t in enumerate(self.transitions) if k not in self.outdated}
         self.recalled_tries = len(self.tries)
         self.hindsight()
         self.say(f"Recalled {self.recalled} calls in {self.recalled_tries} tries from memory.")
@@ -1015,8 +1070,7 @@ class _Mind:
                 if other is None:
                     continue  # it went as remembered: the rule was wrong, not the memory
                 name = other
-                self.changed.add(name)
-                self.cut |= {k for k in range(self.recalled) if self.transitions[k].call.name == name}
+                self._set_aside(name)
                 self.say(f"{name} no longer does what FlintAM remembered; relearning it.")
                 self.relearn(name)
         self.check_calls = self.io.used
@@ -1090,11 +1144,15 @@ class _Mind:
             self.run_try(calls, watch=self._open(), whole=True)
             self.hindsight()
 
-    def remember_broken(self) -> None:
-        """Take the expects that the start or a remembered try broke as broken,
-        for a run that doesn't check its memory by making those tries again."""
+    def note_broken(self) -> None:
+        """Take the expects that the start, a remembered try or one of its own
+        broke as broken, for a run that makes no tries just to find them."""
         world = World(self.schema, self.world.calls, self.expects)
-        by_try = {0: [], **{n: [t for t in self.transitions if t.try_n == n] for n in self.recalled_broke}}
+        own = range(self.recalled_tries + 1, len(self.tries) + 1)
+        by_try = {0: [], **{n: [] for n in (*self.recalled_broke, *own)}}
+        for k, t in enumerate(self.transitions):
+            if t.try_n in by_try and k not in self.cut:
+                by_try[t.try_n].append(t)
         for n, ts in by_try.items():
             for k in range(1 if n else 0, len(ts) + 1):
                 state, calls = left_by(ts[k - 1]) if k else self.start, [t.call for t in ts[:k]]
@@ -1252,7 +1310,7 @@ class _Mind:
                            self.recalled, self.checked, frozenset(self.changed), self.check_calls,
                            {name: tuple(sorted(types)) for name, types in sorted(self.further.items())},
                            {name: tuple(sorted(types)) for name, types in sorted(self.makes.items())},
-                           self.unchecked())
+                           self.unchecked(), frozenset(self.outdated))
 
 
 def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), seed: int = 0,

@@ -30,6 +30,12 @@ class Transition:
     aside: dict = field(default_factory=dict)
 
 
+def as_before(was: Transition, now: Transition) -> bool:
+    """Whether a call did the same as another time, as far as both times show."""
+    return was.code == now.code and all(was.after.get(typ, {}).get(rid) == now.after.get(typ, {}).get(rid)
+                                        for typ, rid in was.touched & now.touched)
+
+
 def left_by(t: Transition) -> State:
     """The believed state after the call: the records read back, and those
     read aside, replace their old values, and records found gone are dropped."""

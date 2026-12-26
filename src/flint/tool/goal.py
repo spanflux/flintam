@@ -1,18 +1,21 @@
 """`flint goal`: say what should be true, and Flint thinks of a way and does it.
 
-It needs a folder where `flint learn` has run. It thinks with the evidence
-there: with the rules learned from it, and with what the same calls did before.
+It needs a folder where `flint learn` has run. It thinks with both files
+there: with the rules, and with what the same calls did before.
 With `--think` that is all, and nothing is sent anywhere. Otherwise the way is
 made for real, as `flint learn` makes its tries: within `--max-calls`, on hosts
 it may experiment on, each try from a reset. When it knows no way, it tries
 what it never tried on the goal's records and those next to them, at most
 `--experiments` times, and thinks again. What it tried joins the evidence,
-and when that changed what it believes, `behaviour.flint` is written again.
-Nothing goes to the hosted memory.
+and in `behaviour.flint` only the rules it learned something about change.
+But when the app does something else than it did before, nothing is kept:
+finding out what changed is for `flint learn`. Signed in, the hosted memory
+is taken and saved as `flint learn` does it.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from dataclasses import replace
@@ -33,12 +36,13 @@ from flint.records.goal import (
     pursue,
     think,
 )
-from flint.records.lang import format_case
+from flint.records.lang import RecordsParseError, format_case, parse_schema
 from flint.records.memory import Memory, fingerprint, read_memory
 from flint.records.mind import LearnResult, Surprise, _word
 from flint.records.observe import Transition, left_by
+from flint.records.rules import World
 from flint.records.schema import Call, Schema, State
-from flint.tool.commands import EVIDENCE_NAME, RULES_NAME, _folder, _need, _service, call_text
+from flint.tool.commands import EVIDENCE_NAME, RULES_NAME, _folder, _hosted, _need, _send, _service, _take, call_text
 from flint.tool.rulesfile import (
     _call_json,
     append_evidence,
@@ -50,6 +54,7 @@ from flint.tool.rulesfile import (
 )
 
 LEARN_FIRST = "run flint learn first"
+STOPPED = "you stopped it"
 
 
 def cmd_goal(args) -> int:
@@ -58,26 +63,32 @@ def cmd_goal(args) -> int:
             raise ValueError(f"--{name} needs at least 1")
     if args.experiments < 0:
         raise ValueError("--experiments can't be below 0")
+    remote = None
     if args.think:
-        folder, expects = _folder(args.config), ()
-        schema = read_rules(_need(folder / RULES_NAME, LEARN_FIRST)).schema
+        folder = _folder(args.config)
+        schema = parse_schema(_need(folder / RULES_NAME, LEARN_FIRST).read_text())
     else:
         config, schema, expects, adapter = _service(args.config, args.allow_host)
         folder = config.folder
-        _need(folder / RULES_NAME, LEARN_FIRST)
     goal = parse_goal(args.goal, schema)
     only = parse_records(args.only, schema) if args.only else None
-    memory = _remembered(folder, schema)
     with _Out(args.out) as out:
+        if not args.think and (remote := _hosted(config, schema, args, note=False)):
+            _take(remote, config)
+        memory, written = _remembered(folder, schema), _written(folder, schema)
         out.line(goal=list(goal.texts), only=None if only is None else [f"{typ} {rid}" for typ, rid in sorted(only)],
                  steps=args.steps, thoughts=args.thoughts, experiments=args.experiments, flint=flint_version())
         print(f"Goal: {'; '.join(goal.texts)}")
         if args.think:
-            return _only_think(goal, only, memory, schema, args, out)
-        return _go(goal, only, memory, schema, args, out, config, expects, adapter)
+            return _only_think(goal, only, memory, written, schema, args, out)
+        code, kept = _go(goal, only, memory, written, schema, args, out, config, expects, adapter)
+        if remote and kept:
+            _send(remote, config)
+        return code
 
 
 def _remembered(folder: Path, schema: Schema) -> Memory:
+    _need(folder / RULES_NAME, LEARN_FIRST)
     memory = read_memory(_need(folder / EVIDENCE_NAME, LEARN_FIRST))
     if memory.fingerprint is None:
         raise ValueError(f"{EVIDENCE_NAME} was written before FlintAM kept memory; {LEARN_FIRST}")
@@ -86,12 +97,24 @@ def _remembered(folder: Path, schema: Schema) -> Memory:
     return memory
 
 
-def _only_think(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Out) -> int:
+def _written(folder: Path, schema: Schema) -> World | None:
+    """The rules in the file. None when they can't be read back, as one that makes two records."""
+    try:
+        world = read_rules(folder / RULES_NAME)
+    except RecordsParseError:
+        return None
+    return world if fingerprint(world.schema) == fingerprint(schema) else None
+
+
+def _only_think(goal: Goal, only, memory: Memory, written: World | None, schema: Schema, args, out: _Out) -> int:
     goal.check(memory.start, only)
-    beliefs = believes(schema, memory)
-    out.line(start=memory.start)
     looked_from: list = []
-    t = think(beliefs, goal, only, args.steps, args.thoughts, note=out.thought, looked_from=looked_from)
+    try:
+        beliefs = believes(schema, memory, written)
+        out.line(start=memory.start)
+        t = think(beliefs, goal, only, args.steps, args.thoughts, note=out.thought, looked_from=looked_from)
+    except KeyboardInterrupt:
+        return _end("unsure", STOPPED, Thoughts("unsure"), args, [])
     out.came_to(t)
     if t.answer == "way":
         print("It remembers a way that got there:" if t.known else
@@ -105,7 +128,9 @@ def _only_think(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Ou
     return code
 
 
-def _go(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Out, config, expects, adapter) -> int:
+def _go(goal: Goal, only, memory: Memory, written: World | None, schema: Schema, args, out: _Out, config, expects,
+        adapter) -> tuple[int, bool]:
+    """The exit code, and whether its memory has something new."""
     now: dict = {"experiments": 0, "quiet": False, "there": False}  # and what it last thought, with which beliefs
 
     def say(line: str) -> None:
@@ -131,6 +156,13 @@ def _go(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Out, confi
                 f"There {'is' if len(what) == 1 else 'are'} {_count(len(what), 'thing')} it never tried that might "
                 f"open one. It tries {'that' if len(what) == 1 else 'them, the best first'}:")
             now["quiet"] = True  # each experiment is told in one line
+        elif kind == "stopped":
+            made, seen, clear = what
+            if seen:
+                out.tried(now["beliefs"], seen, made == "experiment", clear)
+            if seen and made == "experiment":
+                now["experiments"] += 1
+                _experiment(now["experiments"], seen, clear[-1])
         else:
             way, seen, reached = what
             surprised = out.tried(now["beliefs"], seen, experiment=kind == "experiment")
@@ -138,8 +170,7 @@ def _go(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Out, confi
             if kind == "experiment":
                 now["experiments"] += 1
                 last = seen[-1]
-                print(f"  {now['experiments']}. {_after(tuple(t.call for t in seen))} -> {last.code}: "
-                      f"{_changes_text(last.before, left_by(last))}", flush=True)
+                _experiment(now["experiments"], seen)
                 new = [t for k, t in enumerate(seen, 1) if now["beliefs"].opens(way[:k], t, goal)]
                 if last in new and not reached:
                     print("That is new to it, so it thinks again.", flush=True)
@@ -157,33 +188,46 @@ def _go(goal: Goal, only, memory: Memory, schema: Schema, args, out: _Out, confi
 
     try:
         p = pursue(adapter, schema, goal, memory, expects, only, args.steps, args.thoughts, max_calls=args.max_calls,
-                   say=say, note=out.thought, tell=tell, experiments=args.experiments)
+                   say=say, note=out.thought, tell=tell, experiments=args.experiments, written=written)
     except AdapterError as e:
         raise AdapterError(f"the start of the app at {config.base} couldn't be read ({e}). Is it running?") from None
-    out.line(answer=p.answer, **({"why": p.why} if p.why else {}), tries=p.tries,
-             experiments=p.experiments, way=[_call_json(c) for c in p.way], learned=list(p.learned))
+    except KeyboardInterrupt:  # before its first thought
+        return _end("unsure", STOPPED, Thoughts("unsure"), args, []), False
+    out.line(answer=p.answer, **({"why": p.why} if p.why else {}), tries=p.tries, experiments=p.experiments,
+             way=[_call_json(c) for c in p.way], learned=list(p.learned), **({"broke": [s.text for s in p.broke]} if p.broke else {}),
+             **({"changed": list(p.changed)} if p.changed else {}))
     if p.answer == "done":
         print(f"Done after {_count(p.tries, 'try')}. The app itself says so: {'; '.join(goal.texts)}.")
         code = 0
     else:
         code = _end(p.answer, p.why, p.thoughts, args, not_seen_to_work(schema, p.result.transitions, goal, only), p)
-    old = believes(schema, memory).world if p.learned else None
-    for name in p.learned:
-        print(f"What it learned about {name}:")
-        for case in p.result.world.rules(name).cases:
-            if case not in old.rules(name).cases:
-                print(f"  {format_case(case)}")
-    if p.tries and not p.same_start:
+    for s in p.broke:
+        print(f"Broken: {s.text}.")
+    if not p.tries:
+        return code, False
+    if not p.same_start:
         print("The app no longer starts the way FlintAM remembers it, so nothing of this was kept. "
               "flint learn --fresh starts over.")
-    elif p.tries:
-        new = save(p, memory, folder=config.folder, source=config.name)
-        if new:
-            which = (f"Try {new[0]} is" if len(new) == 1 else
-                     f"Tries {new[0]} {'and' if len(new) == 2 else 'to'} {new[-1]} are")
-            print(f"{which} in {EVIDENCE_NAME} now; "
-                  + (f"{RULES_NAME} says what it learned." if p.learned else "the rules stay as they were."))
-    return code
+        return code, False
+    if p.changed:
+        print(f"{' and '.join(p.changed)} no longer {'does' if len(p.changed) == 1 else 'do'} what FlintAM remembered, "
+              "so nothing of this was kept. flint learn finds out what changed.")
+        return code, False
+    old = believes(schema, memory, written).world if p.learned else None
+    for name in p.learned:
+        print(f"What it learned about {name}:")
+        cases = p.result.world.rules(name).cases
+        for case in [case for case in cases if case not in old.rules(name).cases] or cases:
+            print(f"  {format_case(case)}")
+    new = save(p, memory, folder=config.folder, source=config.name)
+    if new:
+        which = (f"Try {new[0]} is" if len(new) == 1 else
+                 f"Tries {new[0]} {'and' if len(new) == 2 else 'to'} {new[-1]} are")
+        print(f"{which} in {EVIDENCE_NAME} now; "
+              + (f"{RULES_NAME} says what it learned." if p.learned or p.broke else "the rules stay as they were."))
+    else:
+        print("It did nothing new, so its memory stays as it was.")
+    return code, bool(new)
 
 
 def _end(answer: str, why: str, t: Thoughts, args, unseen: list[str], p: Pursuit | None = None) -> int:
@@ -204,7 +248,7 @@ def _end(answer: str, why: str, t: Thoughts, args, unseen: list[str], p: Pursuit
             print(f"Never seen to work on such records: {', '.join(unseen)}. There may be a way with "
                   f"{'it' if len(unseen) == 1 else 'one of them'} that FlintAM doesn't know.")
         return 1
-    hint = " Raise them with --thoughts, or name the records it may use with --only." if t.answer == "unsure" else \
+    hint = " Raise them with --thoughts, or name the records it may use with --only." if why == t.why else \
         " Raise them with --max-calls." if "used up" in why else ""
     print(f"It isn't sure: {why}.{hint}")
     return 1
@@ -214,22 +258,22 @@ def _end(answer: str, why: str, t: Thoughts, args, unseen: list[str], p: Pursuit
 
 
 def save(p: Pursuit, memory: Memory, folder: Path, source: str) -> list[int]:
-    """Its tries join the evidence, and the rules file is written again when what it learned
-    changed them. What else both files say stays. Returns the numbers the tries got."""
+    """Its tries join the evidence, but for those that are there already, and the rules file is
+    written again when what it learned changed them, or an expect broke. What else both files say
+    stays. Returns the numbers the new tries got."""
     rules, evidence = folder / RULES_NAME, folder / EVIDENCE_NAME
     filed = read_evidence(evidence)
     recalled = [ep.try_n for ep in memory.episodes if ep.learnable]  # tries it can't learn from are skipped
-    top = max((t.n for t in filed), default=0)
-    new = [top + 1 + k for k in range(len(p.result.tries) - len(recalled))]
-    result = _numbered(p.result, dict(enumerate(recalled + new, 1)))
-    schema = p.result.world.schema
-    append_evidence(result, evidence, schema, after=top)
-    if p.learned:
+    found = append_evidence(p.result, evidence, p.result.world.schema, after=len(recalled))
+    new = sorted(set(found.values()) - {t.n for t in filed})
+    if new and (p.learned or p.broke):
+        result = _numbered(p.result, {**dict(enumerate(recalled, 1)), **found})
+        own = {t.n: t for t in result.tries[len(recalled):]}
         old = rules.read_text()
         head = re.search(r"^-- seed (\d+), (\d+) calls in \d+ tries(, \d{4}-\d\d-\d\d)?", old, re.M)
         stopped = re.search(r"^-- stopped early: (.+)$", old, re.M)
         result = replace(
-            result, tries=filed + result.tries[len(recalled):], tests=[t.n for t in filed if t.test],
+            result, tries=filed + [own[n] for n in new], tests=[t.n for t in filed if t.test],
             calls=result.calls + (int(head[2]) if head else 0),
             budget_spent="-- the call budget ran out" in old, stopped=stopped[1] if stopped else None,
             unchecked=tuple(ex for ex in result.unchecked if unchecked_line(ex) in old))
@@ -295,6 +339,13 @@ def _after(way: tuple[Call, ...]) -> str:
     return call_text(way[-1]) + (f", after {before}" if before else "")
 
 
+def _experiment(n: int, seen: list[Transition], clear: bool = True) -> None:
+    """Tell an experiment in one line."""
+    last = seen[-1]
+    print(f"  {n}. {_after(tuple(t.call for t in seen))} -> {last.code}: "
+          + (_changes_text(last.before, left_by(last)) if clear else "it couldn't see what that did"), flush=True)
+
+
 def _count(n: int, word: str) -> str:
     return f"{n:,} {word if n == 1 else 'tries' if word == 'try' else word + 's'}"
 
@@ -304,7 +355,10 @@ class _Out:
     thinking came to, each call made, and the answer. Nothing without a path."""
 
     def __init__(self, path: str | None):
-        self.file = open(path, "w") if path else None
+        try:
+            self.file = open(path, "w") if path else None
+        except OSError as e:
+            raise ValueError(f"can't write {path}: {e.strerror}") from None
         self.thinking, self.tries = 1, 0
         self.thought = self._thought if path else None
 
@@ -328,15 +382,16 @@ class _Out:
                   **({"known": True} if t.known else {}), steps=t.steps, imagined=t.imagined)
         self.thinking += 1
 
-    def tried(self, beliefs: Beliefs, seen: list[Transition], experiment: bool = False) -> bool:
-        """Write down what each call was expected to do and did. Whether any did something else."""
+    def tried(self, beliefs: Beliefs, seen: list[Transition], experiment: bool = False, clear: list[bool] = ()) -> bool:
+        """Write down what each call was expected to do and did. Whether any did something else.
+        `clear` says for each whether what it did is known, when it isn't of all."""
         self.tries += 1
         made, surprised = (), False
-        for t in seen:
+        for t, known in itertools.zip_longest(seen, clear, fillvalue=True):
             made += (t.call,)
             code, after = beliefs.after(made, t.before)
             surprised |= not beliefs.foresaw(made, t)
             self.line(**{"try": self.tries}, **({"experiment": True} if experiment else {}), call=_call_json(t.call),
                       expected={"code": code, "changes": changes(t.before, after)}, code=t.code,
-                      changes=changes(t.before, left_by(t)))
+                      changes=changes(t.before, left_by(t)) if known else None)
         return surprised

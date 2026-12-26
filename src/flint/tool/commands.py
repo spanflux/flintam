@@ -170,8 +170,9 @@ def _learn_and_write(config: ServiceConfig, schema: Schema, expects, adapter, se
 # ------------------------------------------------------------------ commands
 
 
-def _hosted(config: ServiceConfig, schema: Schema, args):
-    """This system's hosted memory, or None (not signed in, --local, or unreachable)."""
+def _hosted(config: ServiceConfig, schema: Schema, args, note: bool = True):
+    """This system's hosted memory, or None (not signed in, --local, or unreachable). Without
+    `note` it says nothing when nobody is signed in."""
     if getattr(args, "local", False):
         return None
     from flint.hosted.client import HostedError
@@ -185,9 +186,29 @@ def _hosted(config: ServiceConfig, schema: Schema, args):
     except HostedError as e:
         print(f"Hosted memory: {e}; memory stays on this machine.")
         return None
-    if remote is None:
+    if remote is None and note:
         print("Not signed in: memory stays on this machine.")
     return remote
+
+
+def _take(remote, config: ServiceConfig) -> None:
+    """Take the hosted memory if it is newer than this folder's."""
+    from flint.hosted.client import HostedError
+    from flint.hosted.sync import pull
+    try:
+        print(pull(remote, config.folder, EVIDENCE_NAME, RULES_NAME))
+    except HostedError as e:
+        print(f"Hosted memory: {e}; using the memory on this machine.")
+
+
+def _send(remote, config: ServiceConfig) -> None:
+    """Save this folder's memory in the hosted mind."""
+    from flint.hosted.client import HostedError
+    from flint.hosted.sync import push
+    try:
+        print(push(remote, config.folder, EVIDENCE_NAME, RULES_NAME))
+    except HostedError as e:
+        print(f"Hosted memory: {e}; the new memory is saved on this machine only.")
 
 
 PUBLIC_RULES = "behaviour.public.flint"  # a public system's rules, when the OpenAPI file matched one
@@ -260,15 +281,10 @@ def _share(remote, config: ServiceConfig, schema: Schema, args) -> str | None:
 
 
 def learn_service(args) -> int:
-    from flint.hosted.client import HostedError
-    from flint.hosted.sync import pull, push
     config, schema, expects, adapter = _service(args.game, args.allow_host)
     remote = _hosted(config, schema, args)
     if remote is not None and not getattr(args, "fresh", False):
-        try:
-            print(pull(remote, config.folder, EVIDENCE_NAME, RULES_NAME))
-        except HostedError as e:
-            print(f"Hosted memory: {e}; using the memory on this machine.")
+        _take(remote, config)
     memory = None if getattr(args, "fresh", False) else _memory_of(config, schema)
     library, line = _starting_mind(config, args)
     if line:
@@ -276,10 +292,7 @@ def learn_service(args) -> int:
     code = _learn_and_write(config, schema, expects, adapter, args.seed, args.max_calls, args.date,
                             memory=memory, library=library)
     if remote is not None and code in (0, 1):
-        try:
-            print(push(remote, config.folder, EVIDENCE_NAME, RULES_NAME))
-        except HostedError as e:
-            print(f"Hosted memory: {e}; the new memory is saved on this machine only.")
+        _send(remote, config)
         if code == 0:
             shared = _share(remote, config, schema, args)
             if shared:

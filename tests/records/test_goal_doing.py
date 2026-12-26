@@ -5,7 +5,7 @@ import pytest
 from flint.adapters.base import AdapterError
 from flint.adapters.memory import MemoryAdapter
 from flint.records.engine import step
-from flint.records.goal import believes, parse_goal, parse_records, pursue
+from flint.records.goal import Beliefs, believes, parse_goal, parse_records, pursue, think
 from flint.records.lang import parse
 from flint.records.memory import read_memory
 from flint.records.mind import _Mind
@@ -56,9 +56,9 @@ LIVED = [
 @pytest.fixture
 def remember(tmp_path):
     """The memory left by tries made by hand on an app."""
-    def make(app, tries, expects=()):
+    def make(app, tries, expects=(), look=0):
         mind = _Mind(app, app.schema, expects, 0, 10_000, lambda s: None, None, None, None)
-        mind.look_share = 0  # nothing but what these calls themselves show
+        mind.look_share = look  # with 0, nothing but what these calls themselves show
         mind.read_start()
         for calls in tries:
             mind.run_try(list(calls), whole=True)
@@ -601,3 +601,172 @@ def test_it_tells_what_it_thought_and_did(remember):
     way, seen, reached = told[2][1]
     assert (names(way), [t.code for t in seen], reached) == (["ship", "refund"], [200, 409], False)
     assert told[4][1][2] is True
+
+
+BANK = parse("""
+world bank
+record user
+  role {member}
+record payment
+  status {open, pending, completed, refunded}
+call capture(payment p) as user u
+  case p.status = open -> 202, p.status = pending
+  else -> 409
+call refund(payment p) as user u
+  case p.status = completed -> 200, p.status = refunded
+  else -> 409
+""")
+MONEY = {"user": {1: {"role": "member"}},
+         "payment": {1: {"status": "open"}, 2: {"status": "pending"}, 3: {"status": "completed"}}}
+
+
+class Later(MemoryAdapter):
+    """A payment is completed in the background, a moment after the app said that it is pending."""
+
+    due = -1
+
+    def reset(self):
+        super().reset()
+        self.due = -1
+
+    def read(self, ref):
+        self.due -= 1
+        if self.due == 0:
+            self.state["payment"] = {**self.state["payment"], 1: {"status": "completed"}}
+        return super().read(ref)
+
+    def call(self, c):
+        out = super().call(c)
+        if c.name == "capture" and out.code == 202:
+            self.due = 2
+        return out
+
+
+def test_what_the_app_said_last_counts(remember):
+    memory = remember(Later(BANK, MONEY), [[call("capture", p=3)], [call("refund", p=1)]])
+    p = go(Later(BANK, MONEY), memory, "payment 1: status = refunded")
+    assert (p.answer, names(p.way)) == ("done", ["capture", "refund"])
+    assert p.result.transitions[-1].before["payment"][1] == {"status": "completed"}
+    # so it doesn't think that a pending payment can be refunded
+    beliefs = Beliefs(p.result.world, p.result.start, p.result.transitions)
+    assert [code for _, code, *_ in beliefs.follow([call("refund", p=2)])] == [409]
+
+
+TILL = parse("""
+world till
+record user
+  role {member}
+record order
+  status {new, failed, canceled}
+call pay(order o) as user u
+  case o.status = new -> 402, o.status = failed
+  else -> 402
+call cancel(order o) as user u
+  case o.status = failed -> 200, o.status = canceled
+  else -> 409
+""")
+ORDERS = {"user": {1: {"role": "member"}},
+          "order": {1: {"status": "new"}, 2: {"status": "canceled"}, 3: {"status": "new"}}}
+
+
+def test_what_a_refusal_did_to_the_record_it_names_is_a_rule_of_that_call(remember):
+    # it saw a payment declined only where nothing came of it
+    memory = remember(MemoryAdapter(TILL, ORDERS), [[call("pay", o=2)], [call("cancel", o=1)], [call("cancel", o=2)]])
+    p = go(MemoryAdapter(TILL, ORDERS), memory, "order 1: status = canceled")
+    assert (p.answer, names(p.way)) == ("done", ["pay", "cancel"])
+    beliefs = Beliefs(p.result.world, p.result.start, p.result.transitions)
+    assert names(think(beliefs, parse_goal(["order 3: status = canceled"], TILL.schema)).way) == ["pay", "cancel"]
+
+
+GIFTS = parse("""
+world gifts
+record user
+  role {member}
+record card
+  left int
+record order
+  status {open, paid, cancelled}
+  sum int
+  card -> card
+call pay(order o, card c) as user u
+  case o.status != open -> 409
+  else -> 200, o.status = paid, o.card = c, c.left -= o.sum
+call cancel(order o) as user u
+  case o.status = paid -> 200, o.status = cancelled, o.card.left += 50
+  else -> 409
+expect card.left <= 50
+""")
+CARDS = {"user": {1: {"role": "member"}}, "card": {1: {"left": 50}, 2: {"left": 50}},
+         "order": {1: {"status": "open", "sum": 20, "card": None}, 2: {"status": "paid", "sum": 10, "card": 2}}}
+
+
+def broken(p):
+    return [(s.try_n, s.call, s.text) for s in p.result.surprises if s.kind == "broken"]
+
+
+def test_an_expect_that_it_breaks_on_the_way_is_noticed(remember):
+    app = MemoryAdapter(GIFTS, CARDS)
+    memory = remember(app, [[call("pay", o=1, c=1)], [call("cancel", o=1)]], GIFTS.expects)
+    p = go(MemoryAdapter(GIFTS, CARDS), memory, "order 1: status = cancelled", expects=GIFTS.expects)
+    assert p.answer == "done"
+    n = len(memory.episodes) + p.tries - (p.experiments and 1)
+    assert broken(p) == [(n, "cancel", "expect card.left <= 50: pay, cancel")]
+    assert [s.text for s in p.broke] == ["expect card.left <= 50: pay, cancel"]
+
+
+def test_an_expect_that_was_broken_before_isnt_told_again(remember):
+    app = MemoryAdapter(GIFTS, CARDS)
+    memory = remember(app, [[call("pay", o=1, c=1), call("cancel", o=1)]], GIFTS.expects)
+    first = go(MemoryAdapter(GIFTS, CARDS), memory, "order 1: status = cancelled", expects=GIFTS.expects)
+    assert first.broke
+    full = {**CARDS, "card": {**CARDS["card"], 2: {"left": 60}}}
+    memory = remember(MemoryAdapter(GIFTS, full), [[call("pay", o=1, c=1), call("cancel", o=1)]], GIFTS.expects)
+    p = go(MemoryAdapter(GIFTS, full), memory, "order 1: status = cancelled", expects=GIFTS.expects)
+    assert p.broke == () and broken(p) == [(0, "(start)", "expect card.left <= 50: at the start")]
+
+
+def test_the_records_it_may_use_dont_limit_who_makes_the_calls(remember):
+    # a user named there is one that a call may be about
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    for only in ("user 1", "user 2", "order 2"):
+        p = go(MemoryAdapter(SHOP, START), memory, "order 1: status = shipped", only=parse_records(only, SHOP.schema))
+        assert p.answer == "done", only
+
+
+def test_a_try_that_couldnt_be_ended_is_told(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    told = []
+    p = go(MemoryAdapter(SHOP, START), memory, "order 1: status = shipped", max_calls=7,
+           tell=lambda kind, what: told.append((kind, what)))
+    assert p.answer == "unsure"
+    kind, (of, seen, whole) = told[-1]
+    assert (kind, of, names(t.call for t in seen), whole) == ("stopped", "try", ["pay"], [False])
+
+
+def test_a_call_that_changed_since_is_named_and_not_mixed_with_what_it_did_before(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    now = parse(SHOP_TEXT.replace("case o.status = paid -> 200, o.status = shipped\n", ""))
+    said = []
+    p = go(MemoryAdapter(now, START), memory, "order 1: status = shipped", say=said.append)
+    assert p.answer == "none" and p.changed == ("ship",)
+    assert "ship no longer does what FlintAM remembered." in said
+    assert {case.code for case in p.result.world.rules("ship").cases} <= {403, 409}
+
+
+def test_the_same_answer_with_another_effect_is_a_change_too(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    now = parse(SHOP_TEXT.replace("else -> 200, o.gift = false", "else -> 200"))
+    p = go(MemoryAdapter(now, START), memory, "order 2: gift = false")
+    assert p.answer != "done" and p.changed == ("unwrap",)
+
+
+@pytest.mark.parametrize("text", ["order 1: status = shipped", "order 2: status = refunded", "order 1: status = refunded"])
+def test_an_app_that_does_as_before_hasnt_changed(remember, text):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    assert go(MemoryAdapter(SHOP, START), memory, text).changed == ()
+
+
+def test_a_try_from_another_start_says_nothing_about_a_change(remember):
+    memory = remember(MemoryAdapter(SHOP, START), LIVED)
+    start = {**START, "order": {**START["order"], 1: {"status": "paid", "gift": False}}}
+    assert go(MemoryAdapter(SHOP, start), memory, "order 1: status = shipped").changed == ()

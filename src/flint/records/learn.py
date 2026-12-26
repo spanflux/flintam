@@ -48,6 +48,7 @@ Choices within the method:
 from __future__ import annotations
 
 import itertools
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from flint.effort import Effort
@@ -413,7 +414,11 @@ def learn_call(sig: CallSig, transitions: list[Transition], schema: Schema) -> L
     cases.append(Case((), else_part.code, else_part.effects()))
     sources = [p for _, p, _ in chosen] + [else_part]
     support = {i: [c.index[k] for k in p.members] for i, p in enumerate(sources)}
-    alternatives = {i: alts for i, (_, _, alts) in enumerate(chosen)}
+    return _learned(sig, cases, {i: alts for i, (_, _, alts) in enumerate(chosen)}, support)
+
+
+def _learned(sig: CallSig, cases: Sequence[Case], alternatives: dict[int, list[tuple[Test, ...]]],
+             support: dict[int, list[int]]) -> Learned:
     exceptions = sorted(
         b for b, cb in enumerate(cases)
         if any(a != b and (ca.code, ca.effects) == (cb.code, cb.effects)
@@ -422,6 +427,23 @@ def learn_call(sig: CallSig, transitions: list[Transition], schema: Schema) -> L
                for a, ca in enumerate(cases)))
     crashes = [i for i, case in enumerate(cases) if case.code >= 500]
     return Learned(CallRules(sig, tuple(cases)), alternatives, support, exceptions, crashes)
+
+
+def in_the_words_of(written: CallRules, learned: Learned, transitions: list[Transition], schema: Schema) -> Learned:
+    """What was `learned` of a call from these transitions, in the words of rules that were
+    written down before. When it foresees one that they don't, it stays as it is."""
+    if written.cases == learned.rules.cases:
+        return learned
+    was, now = World(schema, (written,)), World(schema, (learned.rules,))
+    support: dict[int, list[int]] = {i: [] for i in range(len(written.cases))}
+    for i, t in enumerate(transitions):
+        if t.call.name != written.sig.name or left_to_engine(written.sig, t):
+            continue
+        if predicts(was, t):
+            support[step(was, t.before, t.call)[2]].append(i)
+        elif predicts(now, t):
+            return learned
+    return _learned(written.sig, written.cases, {}, support) if any(support.values()) else learned
 
 
 def learn_world(schema: Schema, transitions: list[Transition],

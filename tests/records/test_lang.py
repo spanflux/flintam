@@ -8,6 +8,7 @@ from flint.records.lang import (
     format_case,
     format_world,
     parse,
+    parse_expects,
     parse_schema,
     strip_cases,
 )
@@ -235,3 +236,24 @@ def test_round_trip_record_comparisons():
     assert parse(format_world(world)) == world
     assert "{viewer, editor} level" in format_world(world)
     assert parse_schema(strip_cases(MEMBERS)) == world.schema
+
+
+ROLES = """
+world roles
+record user
+  role {user, admin}
+  boss -> user
+call make_admin(user u)
+  case u.role = user -> 200, u.role = admin
+  else -> 409
+expect user.role != user
+expect user.boss != user
+"""
+
+
+def test_a_word_that_is_also_the_name_of_its_type_is_the_word_in_an_expect():
+    world = parse(ROLES)
+    assert [ex.tests for ex in world.expects] == [(Test(("user", "role"), "!=", "user"),),
+                                                  (Test(("user", "boss"), "!=", ("user",)),)]  # nobody is their own boss
+    assert parse(format_world(world)) == world
+    assert parse_expects(ROLES) == world.expects

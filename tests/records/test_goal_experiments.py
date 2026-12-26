@@ -630,3 +630,189 @@ def test_it_looks_for_things_to_try_only_so_far(remember, monkeypatch):
     assert untried()[0] == [()]  # only from the start
     monkeypatch.setattr(goal, "LOOKS", 0)
     assert untried()[1] == 0
+
+
+OFFICE = parse("""
+world office
+record user
+  role {member, boss}
+record ticket
+  open bool
+call close(ticket t) as user u
+  else -> 200, t.open = false
+call note(ticket t, int n) as user u
+  else -> 409
+""")
+OFFICE_HOURS = {"user": {1: {"role": "member"}, 2: {"role": "member"}, 3: {"role": "member"}},
+           "ticket": {5: {"open": True}, 6: {"open": True}}}
+
+
+class Owned(MemoryAdapter):
+    """Only its owner can close a ticket, and nothing in the records says who that is."""
+
+    owner = {5: 3, 6: 1}
+
+    def call(self, c):
+        return Outcome(403) if c.name == "close" and c.caller != self.owner[dict(c.args)["t"]] else super().call(c)
+
+
+def test_when_one_person_is_refused_another_is_worth_a_try(remember):
+    memory, told = remember(Owned(OFFICE, OFFICE_HOURS), [[call("close", 1, t=6)]]), []
+    p = go(Owned(OFFICE, OFFICE_HOURS), memory, "ticket 5: open = false",
+           tell=lambda kind, what: told.append((kind, what[0][-1].name, what[0][-1].caller)) if kind in ("try", "experiment") else None)
+    # its rules say that anybody can close a ticket, so it lets the first one do it
+    assert told[0] == ("try", "close", 1)
+    assert [x for x in told if x[1] == "close"][1:] == [("experiment", "close", 2), ("experiment", "close", 3), ("try", "close", 3)]
+    assert (p.answer, p.way) == ("done", (call("close", 3, t=5),))
+
+
+STORE = parse("""
+world store
+record user
+  role {member}
+record product
+  stock int
+call adjust(product p, int by) as user u
+  else -> 200, p.stock += by
+call restock(product p, int n) as user u
+  case n < 1 -> 409
+  else -> 200, p.stock += n
+""")
+FIFTY = {"user": {1: {"role": "member"}}, "product": {1: {"stock": 50}}}
+
+
+class Positive(MemoryAdapter):
+    """No number below zero, please."""
+
+    def call(self, c):
+        return Outcome(422) if any(v < 0 for _, v in c.args) else super().call(c)
+
+
+def test_a_number_below_zero_where_it_never_saw_one_is_something_to_try(remember):
+    memory = remember(MemoryAdapter(STORE, FIFTY), [[call("adjust", p=1, by=n)] for n in (0, 1, 2)] + [[call("restock", p=1, n=n)] for n in (0, 1, 2)])
+    text = "product 1: stock = 40"
+    assert think(believes(STORE.schema, memory), parse_goal([text], STORE.schema)).answer == "none"
+    p = go(MemoryAdapter(STORE, FIFTY), memory, text)
+    assert (p.answer, p.way, p.experiments, p.tries) == ("done", (call("adjust", p=1, by=-10),), 1, 2)
+
+
+def test_a_number_below_zero_that_is_refused_is_tried_once(remember):
+    memory = remember(Positive(STORE, FIFTY), [[call("adjust", p=1, by=n)] for n in (0, 1, 2)] + [[call("restock", p=1, n=n)] for n in (0, 1, 2)])
+    p = go(Positive(STORE, FIFTY), memory, "product 1: stock = 40")
+    below = [t.calls[0] for t in p.result.tries[len(memory.episodes):] if any(v < 0 for _, v in t.calls[0].args)]
+    assert (p.answer, below[0]) == ("none", call("adjust", p=1, by=-10))
+    assert len([c for c in below if c.name == "adjust"]) == 1
+
+
+POST = parse("""
+world post
+record user
+  role {member}
+record customer
+  status {new, approved}
+record order
+  customer -> customer
+  status {open, shipped}
+record message
+  order -> order
+call remind(order o) as user u
+  else -> 200
+call ship(order o) as user u
+  case o.status = open and o.customer.status = approved -> 200, o.status = shipped
+  else -> 409
+call approve(customer c) as user u
+  case c.status = new -> 200, c.status = approved
+  else -> 409
+""")
+MAIL = {"user": {1: {"role": "member"}}, "customer": {1: {"status": "new"}, 2: {"status": "approved"}},
+        "order": {1: {"customer": 1, "status": "open"}, 2: {"customer": 2, "status": "shipped"}, 3: {"customer": 2, "status": "open"}},
+        "message": {1: {"order": 2}}}
+
+
+class Writing(MemoryAdapter):
+    """Reminding somebody writes a message, and the answer doesn't say so."""
+
+    def call(self, c):
+        if c.name == "remind":
+            self.state["message"] = {**self.state["message"], max(self.state["message"]) + 1: {"order": dict(c.args)["o"]}}
+        return super().call(c)
+
+
+def test_each_thing_is_tried_once(remember):
+    memory = remember(Writing(POST, MAIL), [[call("remind", o=2)], [call("ship", o=2)], [call("approve", c=2)]], look=1)
+    p = go(Writing(POST, MAIL), memory, "order 1: status = shipped")
+    assert (p.answer, names(p.way)) == ("done", ["approve", "ship"])
+    assert experiments(p, memory).count(["remind"]) == 1
+
+
+JOTTER = parse("""
+world jotter
+record user
+  role {member}
+record order
+  status {unpaid, paid}
+  note int
+call jot(order o, int n) as user u
+  else -> 200, o.note = n
+call pay(order o) as user u
+  case o.status = unpaid -> 200, o.status = paid
+  else -> 409
+""")
+JOTTED = {"user": {1: {"role": "member"}}, "order": {1: {"status": "unpaid", "note": 9}, 2: {"status": "paid", "note": 9}}}
+
+
+class OneAtATime(MemoryAdapter):
+    """Paying one order quietly makes the other unpaid again."""
+
+    def call(self, c):
+        out = super().call(c)
+        if c.name == "pay" and out.code == 200:
+            other = 3 - dict(c.args)["o"]
+            self.state["order"] = {**self.state["order"], other: {**self.state["order"][other], "status": "unpaid"}}
+        return out
+
+
+def test_after_six_tries_it_isnt_sure_also_when_it_knew_no_way_at_first(remember):
+    memory = remember(OneAtATime(JOTTER, JOTTED), [[call("jot", o=1, n=2)], [call("jot", o=2, n=7)], [call("pay", o=2)]])
+    p = go(OneAtATime(JOTTER, JOTTED), memory, "order 1: status = paid", "order 2: status = paid")
+    assert p.experiments and p.tries - p.experiments == goal.TRIES
+    assert (p.answer, p.why) == ("unsure", "6 tries didn't get there")
+
+
+HATCH = parse("""
+world hatch
+record user
+  role {member}
+record door
+  open bool
+call push(door d, int n) as user u
+  case d.open = true -> 409
+  else -> 200, d.open = true
+""")
+ONE_CLOSED = {"user": {1: {"role": "member"}}, "door": {1: {"open": False}, 2: {"open": True}}}
+
+
+class Jammed(MemoryAdapter):
+    """It opens a single time, and after that however you push it never again."""
+
+    opened = False
+
+    def call(self, c):
+        if self.opened:
+            return Outcome(409)
+        self.opened = dict(c.args)["d"] == 1
+        return super().call(c)
+
+
+def test_a_try_after_an_experiment_counts_too(remember, monkeypatch):
+    memory = remember(MemoryAdapter(HATCH, ONE_CLOSED), [[call("push", d=2, n=n)] for n in (0, 1, 2, 3)])
+    real, thoughts = goal.think, []
+
+    def always_another(*args, **kw):
+        thoughts.append(real(*args, **kw))
+        return thoughts[0] if len(thoughts) == 1 else goal.Thoughts("way", (call("push", d=1, n=len(thoughts)),))
+    monkeypatch.setattr(goal, "think", always_another)
+    monkeypatch.setattr(goal, "TRIES", 0)
+    p = go(Jammed(HATCH, ONE_CLOSED), memory, "door 1: open = true")
+    assert (p.answer, p.why) == ("unsure", "0 tries didn't get there")
+    assert p.tries - p.experiments == 1  # what got there once, again

@@ -67,6 +67,17 @@ def test_local_changes_are_never_overwritten(tmp_path):
     assert (tmp_path / RU).read_text() == "mine, newer"
 
 
+def test_the_way_out_of_step_that_it_names_works(tmp_path):
+    store = Store([Copy(1, W("theirs"), [{"start": {}}, TRY1])])
+    write(tmp_path, [{"start": {}}, TRY1], W("mine"))
+    said = push(store, tmp_path, EV, RU)
+    assert "not saved" in said
+    for name in (EV, RU):
+        if name in said:
+            (tmp_path / name).rename(tmp_path / f"{name}.old")
+    assert "took version 1" in pull(store, tmp_path, EV, RU)
+
+
 def test_a_folder_with_memory_but_no_marker_keeps_it(tmp_path):
     write(tmp_path, [TRY1], "local")
     assert "keeping the local memory" in pull(Store([Copy(1, "hosted", [])]), tmp_path, EV, RU)
