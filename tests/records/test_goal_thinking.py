@@ -109,7 +109,7 @@ def test_a_goal_reads_back_as_it_was_written():
 
 
 @pytest.mark.parametrize("text, says", [
-    ("order 1 is paid", "order 3: status = paid"),  # an example of how to write one
+    ("order 1 is paid", 'a goal is written like this, in quotes: "order 3: status = paid"'),  # an example of how to write one
     ("parcel 1: status = paid", "no record type parcel; there are user, product and order"),
     ("order 1: state = paid", "order has no field 'state'"),
     ("order 1: status = payd", "status can be unpaid, paid, shipped or refunded, not payd"),
@@ -127,6 +127,84 @@ def test_a_goal_that_makes_no_sense_says_why(text, says):
         goal(text)
     assert says in str(e.value)
     assert text in str(e.value)
+
+
+@pytest.mark.parametrize("text, right", [
+    ("order 1: status refunded", "order 1: status = refunded"),
+    ("order 1: status: refunded", "order 1: status = refunded"),
+    ("order 1: status == refunded", "order 1: status = refunded"),
+    ("order 1: status is refunded", "order 1: status = refunded"),
+    ("order 1: status is not refunded", "order 1: status != refunded"),
+    ('order 1: status = "refunded"', "order 1: status = refunded"),
+    ("order 1: product.stock => 4", "order 1: product.stock >= 4"),
+    ("order 1: status = paid, gift = true", "order 1: status = paid and gift = true"),
+    ("order 1: status in {paid, shipped}, gift = true", "order 1: status in {paid, shipped} and gift = true"),
+    ("order#1: status = paid AND gift: true", "order 1: status = paid and gift = true"),
+    ("order 1: status = paid or status = shipped", "order 1: status in {paid, shipped}"),
+    ("order 1: status = paid or shipped", "order 1: status in {paid, shipped}"),
+    ("order 1: helper = user 2", "order 1: helper = 2"),
+    ("order 1: helper = user#2", "order 1: helper = 2"),
+    ("order 1: helper = user 2 or user 3", "order 1: helper in {2, 3}"),
+])
+def test_a_goal_written_another_way_says_how_to_write_it(text, right):
+    with pytest.raises(ValueError) as e:
+        goal(text)
+    assert str(e.value) == f'"{text}": write it like this: "{right}"'
+    goal(right)
+
+
+@pytest.mark.parametrize("text, says", [
+    ("order 1: status == payd", "status can be unpaid, paid, shipped or refunded, not payd"),
+    ("order 1: product = user 2", "product is the number of a product, not user 2"),
+    ("order 1: status = paid or gift = true",
+     '"or" can only stand between values of one field, as in: status in {paid, shipped}'),
+    ("order 1: gift", 'a condition is written like this: status = paid. Several are joined with "and"'),
+    ("order 1: status = paid = 3", 'a condition is written like this: status = paid. Several are joined with "and"'),
+    ("order 1: product.stock = 4.5", 'a condition is written like this: status = paid. Several are joined with "and"'),
+])
+def test_a_goal_with_no_clear_meaning_says_what_stands_in_the_way(text, says):
+    with pytest.raises(ValueError) as e:
+        goal(text)
+    assert str(e.value) == f'"{text}": {says}'
+
+
+def test_a_goal_without_quotes_is_shown_with_them():
+    for texts in (["order", "1:", "status", "=", "refunded"], ["order 1:", "status = refunded"]):
+        with pytest.raises(ValueError) as e:
+            goal(*texts)
+        assert str(e.value) == 'put the goal in quotes: "order 1: status = refunded"'
+    with pytest.raises(ValueError, match='put the goal in quotes: "order 1: status = refunded and gift = true"'):
+        goal(*"order 1: status == refunded, gift = true".split())
+
+
+@pytest.mark.parametrize("wrong, says", [
+    ("order 2 status = shipped", 'a goal is written like this, in quotes: "order 3: status = paid"'),
+    ("product.stock = 2", 'a goal is written like this, in quotes: "order 3: status = paid"'),
+])
+def test_of_several_goals_the_one_that_is_written_wrongly_is_named(wrong, says):
+    for texts in (["order 1: status = paid", wrong], ["order 1: status = paid", wrong, "product 7: stock = 3"]):
+        with pytest.raises(ValueError) as e:
+            goal(*texts)
+        assert str(e.value) == f'"{wrong}": {says}'
+    # one goal that was taken apart is still put together
+    with pytest.raises(ValueError, match='put the goal in quotes: "order 1: status = paid and gift = true"'):
+        goal("order 1: status = paid", "and", "gift = true")
+
+
+@pytest.mark.parametrize("text, numbers", [
+    ("product 7: stock = 50", [50, 47]),
+    ("product 7: stock < 1", [3, -3, 0]),
+    ("product 7: stock in {9, 3}", [3, 0, 9, 6]),
+    ("product 7: stock > 3 and stock != 8", [1, 4]),
+    ("order 1: status = paid", []),
+])
+def test_the_number_a_goal_names_comes_first_and_for_less_or_more_the_smallest_step(text, numbers):
+    assert goal(text).numbers(START) == numbers
+
+
+def test_a_goal_is_about_the_fields_its_conditions_look_at():
+    g = goal("order 1: gift = true and product.stock < 3", "product 7: stock > 0")
+    assert g.fields == {("order", "gift"), ("order", "product"), ("product", "stock")}
 
 
 def test_a_goal_about_a_record_that_isnt_there_says_which_are():

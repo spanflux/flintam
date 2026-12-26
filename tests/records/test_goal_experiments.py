@@ -1,5 +1,7 @@
 """When it knows no way to a goal, it tries what it never tried before, and thinks again."""
 
+import pytest
+
 from flint.adapters.base import Outcome
 from flint.adapters.memory import MemoryAdapter
 from flint.records import goal
@@ -571,13 +573,44 @@ STREET = {"user": {1: {"role": "member"}}, "house": {1: {"sold": False, "lit": F
 STROLL = [[call("light", h=1)], [call("knock", h=1)], [call("ring", h=1)], [call("ring", h=2)], [call("sweep", r=1)]]
 
 
-def test_the_nearest_come_first_and_calls_never_seen_to_work(remember):
+def test_a_call_that_does_something_else_waits_and_then_the_nearest_come_first(remember):
     memory = remember(MemoryAdapter(HOUSE, STREET), STROLL)
     p = go(MemoryAdapter(HOUSE, STREET), memory, "house 1: sold = true")
     assert p.answer == "none"
     made = [x[-1] for x in experiments(p, memory)]
-    # knocking never worked, ringing did next door; the room is only in the house
-    assert made.index("knock") < made.index("ring") < made.index("sweep")
+    # nobody knows what knocking and sweeping can do, and the room is only in the house; ringing did
+    # something next door, and it sold nothing
+    assert made.index("knock") < made.index("sweep") < made.index("ring")
+
+
+def test_a_call_that_did_something_to_what_the_goal_is_about_doesnt_wait(remember):
+    memory = remember(MemoryAdapter(HOUSE, STREET), STROLL)
+    p = go(MemoryAdapter(HOUSE, STREET), memory, "house 1: lit = true and sold = true")
+    made = [x[-1] for x in experiments(p, memory)]
+    assert made.index("ring") < made.index("sweep")
+
+
+KIOSK = """
+world kiosk
+record user
+  role {member}
+record stand
+  left int
+  sold bool
+call buy(stand s, {red, blue, green} colour, int n) as user u
+  else -> 409
+"""
+FORTY = {"user": {1: {"role": "member"}}, "stand": {1: {"left": 40, "sold": False}}}
+
+
+@pytest.mark.parametrize("blue", ["", "  case colour = blue -> 200, s.left += 1\n"])  # and when one is a surprise
+def test_new_looks_and_new_numbers_take_turns(remember, blue):
+    kiosk = parse(KIOSK.replace("  else -> 409", blue + "  else -> 409"))
+    memory = remember(MemoryAdapter(kiosk, FORTY), [[call("buy", s=1, colour="red", n=1)]])
+    p = go(MemoryAdapter(kiosk, FORTY), memory, "stand 1: sold = true", experiments=4)
+    made = [dict(t.calls[0].args) for t in p.result.tries[len(memory.episodes):]]
+    # it never saw somebody buy none, or another colour; and never all there are, or one more
+    assert [(x["colour"], x["n"]) for x in made] == [("red", 0), ("red", 40), ("blue", 1), ("red", 41)]
 
 
 WALLS = parse("""
@@ -745,11 +778,20 @@ class Writing(MemoryAdapter):
         return super().call(c)
 
 
+class Closed(Writing):
+    """And it ships nothing."""
+
+    def call(self, c):
+        return Outcome(409) if c.name == "ship" else super().call(c)
+
+
 def test_each_thing_is_tried_once(remember):
     memory = remember(Writing(POST, MAIL), [[call("remind", o=2)], [call("ship", o=2)], [call("approve", c=2)]], look=1)
     p = go(Writing(POST, MAIL), memory, "order 1: status = shipped")
     assert (p.answer, names(p.way)) == ("done", ["approve", "ship"])
-    assert experiments(p, memory).count(["remind"]) == 1
+    p = go(Closed(POST, MAIL), memory, "order 1: status = shipped")
+    # what a reminder writes is something new to it each time
+    assert p.answer == "none" and experiments(p, memory).count(["remind"]) == 1
 
 
 JOTTER = parse("""
@@ -813,12 +855,12 @@ class Jammed(MemoryAdapter):
 
 def test_a_try_after_an_experiment_counts_too(remember, monkeypatch):
     memory = remember(MemoryAdapter(HATCH, ONE_CLOSED), [[call("push", d=2, n=n)] for n in (0, 1, 2, 3)])
-    real, thoughts = goal.think, []
+    real, thoughts = goal.think_again, []
 
     def always_another(*args, **kw):
         thoughts.append(real(*args, **kw))
         return thoughts[0] if len(thoughts) == 1 else goal.Thoughts("way", (call("push", d=1, n=len(thoughts)),))
-    monkeypatch.setattr(goal, "think", always_another)
+    monkeypatch.setattr(goal, "think_again", always_another)
     monkeypatch.setattr(goal, "TRIES", 0)
     p = go(Jammed(HATCH, ONE_CLOSED), memory, "door 1: open = true")
     assert (p.answer, p.why) == ("unsure", "0 tries didn't get there")
@@ -848,3 +890,39 @@ def test_nobody_who_was_removed_makes_an_experiment(remember):
     p = go(MemoryAdapter(CREW, ON_DUTY), memory, "ticket 1: open = false")
     assert p.answer == "none" and p.experiments > 0
     assert not [t for t in p.result.transitions if t.code == 401]
+
+
+LEDGER = parse("""
+world ledger
+record user
+  role {member}
+record account
+  open bool
+record entry
+  kind {opening, expense, income}
+  account -> account
+  late bool
+call set_kind(entry e, {opening, expense, income} kind) as user u
+  case kind = opening -> 400
+  else -> 200, e.kind = kind
+call move(entry e, account a) as user u
+  case a = e.account -> 400
+  else -> 200, e.account = a
+call mark(entry e, bool late) as user u
+  case late = e.late -> 409
+  else -> 200, e.late = late
+""")
+BOOKED = {"user": {1: {"role": "member"}}, "account": {n: {"open": True} for n in (1, 2, 3, 4)},
+          "entry": {1: {"kind": "expense", "account": 1, "late": False}, 2: {"kind": "expense", "account": 2, "late": False}}}
+
+
+@pytest.mark.parametrize("wish, way", [
+    ("kind = income", call("set_kind", e=1, kind="income")), ("account = 4", call("move", e=1, a=4)),
+    ("late = true", call("mark", e=1, late=True)), ("kind in {opening, income}", call("set_kind", e=1, kind="income")),
+])
+def test_the_word_the_goal_names_is_the_first_it_tries(remember, wish, way):
+    memory = remember(MemoryAdapter(LEDGER, BOOKED), [[call("set_kind", e=2, kind="opening")], [call("move", e=2, a=2)],
+                                                      [call("mark", e=2, late=False)]])
+    p = go(MemoryAdapter(LEDGER, BOOKED), memory, f"entry 1: {wish}")
+    of_its_kind = [t.calls[-1] for t in p.result.tries[len(memory.episodes):][:p.experiments] if t.calls[-1].name == way.name]
+    assert (p.answer, p.way, of_its_kind) == ("done", (way,), [way])

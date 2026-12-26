@@ -136,10 +136,13 @@ def value_key(v) -> tuple:
 
 
 def effect_key(e: Effect) -> tuple:
-    """Preference among effects for one change: the shortest target, a step
-    before a plain set before a difference before an amount twice, then `value_key`."""
-    order = {"add": 0, "sub": 0, DIFFERENCE: 2, **dict.fromkeys(TWICE, 3)}.get(e.kind, 1)
-    return (len(e.target), order, value_key(e.value), repr(e))
+    """Preference among effects for one change: the shortest target, a step before a plain set
+    before a difference before an amount twice, then `value_key`. A number that ends at an
+    argument's was set to it: that comes before a step by a constant."""
+    order = {"add": 1, "sub": 1, DIFFERENCE: 3, **dict.fromkeys(TWICE, 4)}.get(e.kind, 2)
+    if isinstance(e.value, tuple) and (order == 1 or order == 2 and len(e.value) == 1):
+        order = 0
+    return (len(e.target), order, e.kind == "set", value_key(e.value), repr(e))
 
 
 def spelled(e: Effect) -> tuple[Effect, ...]:

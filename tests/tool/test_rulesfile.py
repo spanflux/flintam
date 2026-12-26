@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -6,9 +7,16 @@ import pytest
 from flint.adapters.memory import MemoryAdapter
 from flint.records.lang import parse
 from flint.records.mind import learn
-from flint.records.rules import World
+from flint.records.rules import Case, World
 from flint.tool.replay import replay, replay_all
-from flint.tool.rulesfile import read_evidence, read_rules, write_evidence, write_rules
+from flint.tool.rulesfile import (
+    learned_from,
+    read_evidence,
+    read_rules,
+    unexplained_line,
+    write_evidence,
+    write_rules,
+)
 
 SHOP = (Path(__file__).parents[1] / "records" / "fixtures" / "shop.flint").read_text()
 START = {
@@ -117,6 +125,47 @@ def test_inferred_case_says_not_seen_yet(shop, tmp_path):
     bare = replace(ld, support={})
     text = write(replace(result, learned={**result.learned, name: bare}), tmp_path).read_text()
     assert "-- not seen yet" in text
+
+
+def test_tries_that_the_rules_get_wrong_are_named_under_their_call(shop, tmp_path):
+    from dataclasses import replace
+    _, result = shop
+    assert "not explained" not in write(result, tmp_path).read_text()
+    # by these rules only an unpaid order can be cancelled, and nothing goes back on the shelf
+    rules = parse(SHOP.replace("case o.status in {paid, unpaid} -> 200, o.status = cancelled, o.product.stock += o.items",
+                               "case o.status = unpaid -> 200, o.status = cancelled"))
+    assert rules.rules("cancel") != parse(SHOP).rules("cancel")
+    text = write(replace(result, world=rules), tmp_path).read_text()
+    [block] = [b for b in text.split("\n\n") if b.startswith("call cancel(")]
+    assert text.count("not explained") == block.count("not explained") == 2
+
+    def tries(status):
+        ts = [t for t in result.transitions if t.call.name == "cancel" and t.code == 200
+              and t.before["order"][dict(t.call.args)["o"]]["status"] == status]
+        ns = sorted({t.try_n for t in ts})
+        assert len(ns) > 1
+        return f"tries {', '.join(map(str, ns))} ({len(ts)} calls). Rerun: flint replay {ns[0]}"
+    assert block.splitlines()[-2:] == [f"  -- not explained by these rules: 200 in {tries('paid')}",
+                                       f"  -- not explained by these rules: 200 with other changes in {tries('unpaid')}"]
+    assert read_rules(tmp_path / "behaviour.flint") == rules
+
+
+def test_the_calls_it_gets_wrong_most_are_named(shop):
+    from dataclasses import replace
+    _, result = shop
+    ts = learned_from(result)
+    assert unexplained_line(result.world, ts) == ""
+
+    def wrong_about(*names, ts=ts):
+        calls = tuple(replace(r, cases=(Case((), 418),)) if r.sig.name in names else r for r in result.world.calls)
+        return unexplained_line(replace(result.world, calls=calls), ts)
+    seen = Counter(t.call.name for t in ts)
+    (a, x), (b, y), (c, z), *rest = sorted(seen.items(), key=lambda s: (-s[1], s[0]))
+    assert wrong_about(b) == f"{y} of {y} {b} calls"
+    assert wrong_about(b, ts=[next(t for t in ts if t.call.name == b)]) == f"1 of 1 {b} call"
+    assert wrong_about(a, b) == f"{x} of {x} {a} calls and {y} of {y} {b} calls"
+    assert wrong_about(*seen) == (f"{x} of {x} {a} calls, {y} of {y} {b} calls, {z} of {z} {c} calls "
+                                  f"and {sum(n for _, n in rest)} more")
 
 
 def test_file_is_byte_identical_for_same_seed(shop, tmp_path):

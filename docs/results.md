@@ -209,7 +209,7 @@ Then a real app: Spree 6.1.1, an open-source shop, in a test copy on our own com
 
 FlintAM never said that a goal was reached when Spree didn't agree. For 67 of the 82 it first had to try something new, and half of the time six such calls or fewer were enough. A typical goal took 24 seconds, and the slowest a little over three minutes. These 82 are 41 different goals, since most came up with more than one memory. Afterwards we made its way to each of the 41 once more without FlintAM, and all 41 got there.
 
-The other 20 goals do have a way, but FlintAM said that it knows none. Half of them need the right amount, such as paying exactly what is due, and FlintAM tries only one amount of each kind.
+The other 20 goals do have a way, but FlintAM said that it knows none. Half of them need the right amount, such as paying exactly what is due, and at the time FlintAM tried only one amount of each kind. Since 0.1.14 it tries the amounts that stand out, but this test hasn't been repeated with it.
 
 This was the second test in Spree. In the first, FlintAM reached 58 of 75 goals and showed us a fault, which we repaired. The second test took other beginnings of its memory, but 36 of its 46 different goals had come up in the first one too. Four goals were asked again, because the shop had stopped answering. After this test we repaired more things in FlintAM. Nine of the goals, asked again with nearly all of these repairs in, went exactly the same way.
 

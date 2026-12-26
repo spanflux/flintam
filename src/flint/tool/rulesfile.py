@@ -1,9 +1,10 @@
 """`behaviour.flint` and the evidence file beside it.
 
 The rules file is the learned world in the rule language, with a comment
-under every case saying which tries support it and how to rerun one, a
-list of surprises and a line about the invented tests. Every added line
-starts with `--`, so `read_rules` parses the file back to the same world.
+under every case saying which tries support it and how to rerun one, one
+under a call naming the tries that its rules get wrong, a list of
+surprises and a line about the invented tests. Every added line starts
+with `--`, so `read_rules` parses the file back to the same world.
 The evidence file starts with one JSON line holding the start state as
 read after a reset (record fields only), then has one JSON line per try:
 calls and outcomes, never response bodies or headers.
@@ -15,14 +16,29 @@ import errno
 import json
 import os
 import shutil
+from collections import Counter
 from collections.abc import Set
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
 
+from flint.records.engine import step
 from flint.records.lang import format_tests, format_world, parse
-from flint.records.memory import FORMAT, Read, began, fingerprint, from_json, read_json
+from flint.records.learn import predicts
+from flint.records.memory import (
+    FORMAT,
+    Read,
+    began,
+    episode_transitions,
+    fingerprint,
+    from_json,
+    outdated,
+    read_json,
+    read_memory,
+    transitions,
+)
 from flint.records.mind import LearnResult, Surprise
+from flint.records.observe import Transition
 from flint.records.rules import Expect, World
 from flint.records.schema import Call, Outcome, Schema, State
 
@@ -79,8 +95,39 @@ def _header(result: LearnResult, source: str, seed: int, date: str | None) -> li
     return lines
 
 
-def _notes(result: LearnResult) -> dict[tuple[str, int], list[str]]:
-    notes: dict[tuple[str, int], list[str]] = {}
+def _where(ts: list[Transition]) -> str:
+    """The tries of these calls, how many calls they are, and how to see the first again."""
+    tries = sorted({t.try_n for t in ts})
+    return f"{_tries(tries)} ({_plural(len(ts), 'call')}). Rerun: flint replay {tries[0]}"
+
+
+def learned_from(result: LearnResult) -> list[Transition]:
+    """The calls that the rules were learned from."""
+    return [t for k, t in enumerate(result.transitions) if k not in result.cut]
+
+
+def missed(world: World, t: Transition) -> str:
+    """What these rules get wrong of a call that was seen: its answer, or what it changed. "" when nothing."""
+    if predicts(world, t):
+        return ""
+    return f"{t.code}{' with other changes' if step(world, t.before, t.call)[0].code == t.code else ''}"
+
+
+def _unexplained(world: World, seen: list[Transition]) -> dict[str, dict[str, list[Transition]]]:
+    """Call -> what its rules get wrong -> where that was seen."""
+    out: dict[str, dict[str, list[Transition]]] = {}
+    for t in seen:
+        if what := missed(world, t):
+            out.setdefault(t.call.name, {}).setdefault(what, []).append(t)
+    return out
+
+
+def _notes(result: LearnResult) -> dict[tuple[str, int | None], list[str]]:
+    notes: dict[tuple[str, int | None], list[str]] = {}
+    for name, wrong in _unexplained(result.world, learned_from(result)).items():
+        notes[(name, None)] = [f"not explained by these rules: {what} in "
+                               f"{'try' if len({t.try_n for t in ts}) == 1 else 'tries'} {_where(ts)}"
+                               for what, ts in sorted(wrong.items())]
     for rules in result.world.calls:
         name = rules.sig.name
         ld = result.learned.get(name)
@@ -90,9 +137,7 @@ def _notes(result: LearnResult) -> dict[tuple[str, int], list[str]]:
             if not support:
                 lines.append(NOT_SEEN)
             else:
-                tries = sorted({result.transitions[j].try_n for j in support})
-                lines.append(f"seen in tries {_tries(tries)} ({_plural(len(support), 'call')}). "
-                             f"Rerun: flint replay {tries[0]}")
+                lines.append(f"seen in tries {_where([result.transitions[j] for j in support])}")
             if ld and i in ld.exceptions:
                 lines.append(f"surprise: exception to the next case. Rerun: flint replay {_first_try(result, ld, i)}")
             if ld and i in ld.crashes:
@@ -111,10 +156,22 @@ def _first_try(result: LearnResult, ld, i: int) -> int:
     return min((result.transitions[j].try_n for j in support), default=0)
 
 
-def surprise_line(s: Surprise) -> str:
+def surprise_line(s: Surprise, where: str = "") -> str:
+    """`where` is what the command needs to be told when it is typed outside the service's folder."""
     if s.kind == "broken" and s.try_n == 0 and s.call == "(start)":
         return f"{s.kind:<10} {s.text}"
-    return f"{s.kind:<10} {s.text} (try {s.try_n}). Rerun: flint replay {s.try_n}"
+    return f"{s.kind:<10} {s.text} (try {s.try_n}). Rerun: flint replay {s.try_n}{where}"
+
+
+def unexplained_line(world: World, seen: list[Transition]) -> str:
+    """How many of these calls the rules get wrong, the most of one name first, or "" when none."""
+    made = Counter(t.call.name for t in seen)
+    wrong = Counter({name: sum(map(len, ts.values())) for name, ts in sorted(_unexplained(world, seen).items())})
+    most = wrong.most_common(3)
+    parts = [f"{n} of {_plural(made[name], f'{name} call')}" for name, n in most]
+    if more := wrong.total() - sum(n for _, n in most):
+        parts.append(f"{more} more")
+    return " and ".join([", ".join(parts[:-1]), parts[-1]] if len(parts) > 1 else parts)
 
 
 def unchecked_line(ex: Expect) -> str:
@@ -261,6 +318,21 @@ def read_evidence(path: Path) -> list[Try]:
         past = "from" in d or any(read.outdated for read in reads or ())
         tries.append(Try(d["try"], calls, outcomes, d["test"], reads, began(start, d) or start, past))
     return tries
+
+
+def seen_of(path: Path, names: Set[str]) -> list[Transition]:
+    """What these calls did in the recorded tries, as far as they still do that."""
+    memory = read_memory(path)
+    past = outdated(memory)
+    return [t for k, t in enumerate(transitions(memory)) if k not in past and t.call.name in names]
+
+
+def missed_in(path: Path, n: int, world: World) -> list[str]:
+    """The calls of one recorded try that these rules get wrong, by their place in it."""
+    memory = read_memory(path)
+    ep = next(ep for ep in memory.episodes if ep.try_n == n)
+    seen = episode_transitions(memory.start, ep, n) if ep.learnable else []
+    return [f"call {k} ({t.call.name}) answered {what}" for k, t in enumerate(seen, 1) if (what := missed(world, t))]
 
 
 def read_start(path: Path) -> State:

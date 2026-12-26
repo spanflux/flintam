@@ -128,7 +128,7 @@ def learn_world(w: dict, budget: int, say=print) -> System:
     source = os.environ.pop("FLINT_SOURCE", w["source"])  # setup.sh may name the version it ran
     config, schema, expects, adapter = _service(str(folder), None)
     result = learn(adapter, schema, expects, seed=0, max_calls=budget)
-    if result.stopped and not result.tries:
+    if result.saw_nothing:
         raise RuntimeError(f"{w['name']} didn't answer: {result.stopped}")
     rules_path = folder / "behaviour.flint"
     write_rules(result, rules_path, source, 0)

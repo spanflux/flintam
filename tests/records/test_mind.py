@@ -8,9 +8,9 @@ from flint.bench.services.shop.app import seed
 from flint.records.engine import step
 from flint.records.enumerate import small_states
 from flint.records.lang import format_world, parse
-from flint.records.mind import LearnResult, learn
+from flint.records.mind import BY_HAND, LearnResult, learn
 from flint.records.rules import World
-from flint.records.schema import Call
+from flint.records.schema import Call, Outcome
 
 SHOP = (Path(__file__).parent / "fixtures" / "shop.flint").read_text()
 SERVICES = Path(__file__).parents[2] / "src" / "flint" / "bench" / "services"
@@ -99,6 +99,32 @@ def test_crash_is_a_surprise_at_its_first_call():
     first = next(t for t in result.transitions if t.call.name == "pay" and t.code == 500)
     assert (crashes[0].try_n, crashes[0].at_call) == (first.try_n, first.at_call)
     assert "500" in crashes[0].text
+
+
+class CrashesOnce(MemoryAdapter):
+    """Its `at`-th call of this name crashes, for no reason that anybody can see, and does nothing."""
+
+    def __init__(self, world, start, name, at):
+        super().__init__(world, start)
+        self.name, self.left = name, at
+
+    def call(self, c):
+        self.left -= c.name == self.name
+        if c.name == self.name and self.left == 0:
+            self.calls_made += 1
+            return Outcome(500)
+        return super().call(c)
+
+
+def test_a_crash_that_no_rule_foresees_is_a_surprise_too():
+    world = parse(SHOP)
+    result = learn(CrashesOnce(world, START, "restock", 9), world.schema, seed=0, max_calls=300)
+    [crashed] = [t for t in result.transitions if t.code == 500]
+    foreseen = step(result.world, crashed.before, crashed.call)[0].code
+    assert foreseen != 500
+    [crash] = [s for s in result.surprises if s.kind == "crash"]
+    assert crash.text == f"restock: answered 500 where the rules say {foreseen} (1 call)"
+    assert (crash.call, crash.try_n, crash.at_call) == ("restock", crashed.try_n, crashed.at_call)
 
 
 def test_only_learns_the_named_calls():
@@ -311,7 +337,7 @@ def test_a_run_stopped_by_hand_ends_at_once_unless_asked_to_keep():
         learn(StoppedAt(world, START, at=60), world.schema, seed=0, max_calls=800)
 
 
-def test_a_run_stopped_by_hand_before_any_try_has_nothing_to_keep():
+def test_a_run_stopped_by_hand_before_any_try_saw_nothing():
     world = parse(SHOP)
-    with pytest.raises(KeyboardInterrupt):
-        learn(StoppedAt(world, START, at=2), world.schema, seed=0, max_calls=800, keep_stopped=True)
+    result = learn(StoppedAt(world, START, at=2), world.schema, seed=0, max_calls=800, keep_stopped=True)
+    assert result.saw_nothing and result.stopped == BY_HAND

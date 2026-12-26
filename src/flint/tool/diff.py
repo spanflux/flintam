@@ -19,12 +19,12 @@ import itertools
 from collections.abc import Set
 from dataclasses import dataclass, field
 
-from flint.adapters.base import Adapter
+from flint.adapters.base import Adapter, AdapterError
 from flint.records.engine import step
 from flint.records.enumerate import small_states
 from flint.records.experiment import Domain, _bindings, _make, _names, domain
 from flint.records.lang import format_case
-from flint.records.mind import LearnResult, learn
+from flint.records.mind import LearnResult, TooFew, learn
 from flint.records.rules import World
 from flint.records.schema import Schema, State, Value
 from flint.tool.replay import ANY, RecordChange, Replays, matches
@@ -49,6 +49,8 @@ class DiffResult:
     compared: int = 0  # tries replayed
     stopped: str | None = None  # why the service could not replay the others
     past: int = 0  # tries left out, from before the service changed and was learned again
+    error: AdapterError | None = None  # what `stopped` is the text of
+    unlearned: str | None = None  # why the calls that differ couldn't be learned again
 
 
 def _default(kind: str, words: tuple[str, ...]) -> Value:
@@ -141,19 +143,22 @@ def diff(adapter: Adapter, committed: World, tries, schema: Schema, seed: int = 
                 for ch in s.records:
                     records.setdefault((s.call.name, ch.type, ch.field), (s.call.name, ch, t.n))
 
-    def found(changed=(), world=committed, learned=None) -> DiffResult:
+    def found(changed=(), world=committed, learned=None, unlearned=None) -> DiffResult:
         shown = {name for name, *_ in (*changed, *records.values())}
         unshown = sorted({n for name, n in differs.items() if name not in shown})
         return DiffResult(not mismatched and again.stopped is None, list(changed), world,
                           [t.n for t in mismatched], learned, list(records.values()), again.slow,
                           sorted(again.known.moving, key=str), again.known.start_changes(), unshown,
-                          again.made, again.stopped, len(everything) - len(tries))
+                          again.made, again.stopped, len(everything) - len(tries), again.error, unlearned)
 
     if not mismatched or again.stopped or any(ch.unreadable for _, ch, _ in records.values()):
         return found()
     names = frozenset(c.name for t in mismatched for c in t.calls)
-    result = learn(adapter, schema, expects=committed.expects, seed=seed, max_calls=max_calls,
-                   only=names, keep=committed)
+    try:
+        result = learn(adapter, schema, expects=committed.expects, seed=seed, max_calls=max_calls,
+                       only=names, keep=committed)
+    except TooFew as e:
+        return found(unlearned=str(e))
     if result.stopped:  # a half-learned world says nothing about what changed
         return found(learned=result)
     states = compare_states(schema, result.start)

@@ -13,7 +13,7 @@ from __future__ import annotations
 import heapq
 import itertools
 import random
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
@@ -31,7 +31,7 @@ from flint.records.observe import (
     same,
 )
 from flint.records.rules import Case, Test, World
-from flint.records.schema import Call, CallSig, Path, Schema, State, Value
+from flint.records.schema import Call, CallSig, Path, Ref, Schema, State, Value
 
 MAX_STATES = 20_000  # states one plan may add to its search
 MAX_BINDINGS = 5_000  # argument choices weighed for the target call
@@ -790,24 +790,31 @@ def _used(rules) -> set[str]:
     return roots
 
 
-def _moves(world: World, state: State, dom: Domain):
+def _moves(world: World, state: State, dom: Domain, near: Container[Ref] | None = None):
     """Every call the planner may make next: each choice of the arguments the
-    call's rules use; the others take their first value."""
+    call's rules use; the others take their first value. With `near`, only
+    those that name one of these records, or no record at all."""
     for rules in world.calls:
-        sig = rules.sig
-        used = _used(rules)
+        sig, used = rules.sig, _used(rules)
         names = _names(sig)
-        varied = [n for n in names if n in used]
-        fixed = {}
-        for n in names:
-            if n not in used:
-                options = _choices(sig, n, state, dom)
-                if not options:
-                    break
-                fixed[n] = options[0]
-        else:
-            for bind in _bindings(sig, varied, state, dom):
-                yield _make(sig, {**fixed, **bind})
+        choices = [_choices(sig, n, state, dom)[:None if n in used else 1] for n in names]
+        for combo in itertools.product(*choices) if near is None else _naming(near, sig, choices):
+            yield _make(sig, dict(zip(names, combo)))
+
+
+def _naming(records: Container[Ref], sig: CallSig, choices: list[list[Value]]) -> Iterator[tuple[Value, ...]]:
+    """Of all these choices of its arguments, in the same order, those that name one of these
+    records. All of them when the call names no record."""
+    named = [(k, p.type) for k, p in enumerate(sig.params) if p.kind == "record"]
+    if not named:
+        yield from itertools.product(*choices)
+        return
+    *others, (last, typ) = named
+    for head in itertools.product(*choices[:last]):
+        there = any((t, head[k]) in records for k, t in others)
+        rids = [rid for rid in choices[last] if there or (typ, rid) in records]
+        for rest in itertools.product(rids, *choices[last + 1:]):
+            yield head + rest
 
 
 def plan_to(world: World, start: State, target: Target, schema: Schema, dom: Domain,

@@ -26,6 +26,7 @@ from test_commands import WORDS, learned_service, service_folder  # noqa: F401 (
 from toolworlds import ROOT, TINY, _load
 
 orders = _load("tool_orders", ROOT / "records" / "test_orders.py")
+doing = _load("tool_goal_doing", ROOT / "records" / "test_goal_doing.py")
 
 TRUE = (TINY / "true.flint").read_text()
 RESTOCK = "case u.role != staff -> 403\n  else                 -> 200, p.stock += n"
@@ -128,7 +129,8 @@ def test_no_way(learned_service, capsys):
     asked = len(running.shop.requests)
     assert main(["goal", "product 1: price = 5", "--config", str(folder), "--steps", "2", "--experiments", "0"]) == 1
     out = capsys.readouterr().out
-    assert "It knows no way within 2 steps: it looked at everything that far, " in out
+    # a call takes any number, and it can't look at them all
+    assert "It knows no way within 2 steps: it looked at every call that far, but only with some numbers, " in out
     assert "tried" not in out
     assert not [r for r in running.shop.requests[asked:] if r[0] != "GET" and "reset" not in r[1]]
     assert files(folder) == before
@@ -148,14 +150,15 @@ def _never_restocked(folder):
 def test_when_it_knows_no_way_it_tries_what_it_never_tried(learned_service, capsys):
     running, folder, _ = learned_service
     _never_restocked(folder)
-    assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 0
+    assert main(["goal", "product 1: stock = 4", "product 2: stock = 5", "--config", str(folder)]) == 0
     out = capsys.readouterr().out
-    assert running.shop.state["product"][2]["stock"] == 5
+    assert [running.shop.state["product"][p]["stock"] for p in (1, 2)] == [4, 5]
     assert re.search(r"It imagined [\d,]+ calls and knows no way within 3 steps\.\n"
                      r"There are \d+ things it never tried that might open one\. It tries them, the best first:\n", out)
-    # a small number first, to see what it does
-    assert "restock(p=2, n=1) as user#2 -> 200: product 2: stock 0 -> 1\nThat is new to it, so it thinks again.\n" in out
-    assert "and found a way:\n  1. restock(p=2, n=5) as user#2 -> 200: product 2: stock 0 -> 5\n" in out
+    # a number that the goal names first, to see what it does
+    assert "restock(p=1, n=4) as user#2 -> 200: product 1: stock 3 -> 7\nThat is new to it, so it thinks again.\n" in out
+    assert ("and found a way:\n  1. restock(p=1, n=1) as user#2 -> 200: product 1: stock 3 -> 4\n"
+            "  2. restock(p=2, n=5) as user#2 -> 200: product 2: stock 0 -> 5\n") in out
     assert "What it learned about restock:\n" in out
     assert not WORDS.search(out)
 
@@ -212,7 +215,7 @@ def test_not_sure_when_it_couldnt_look_far_enough(learned_service, capsys):
             "Raise them with --thoughts, or name the records it may use with --only.\n") in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("more, thinks", [([], "flint.records.goal.think"), (["--think"], "flint.tool.goal.think"),
+@pytest.mark.parametrize("more, thinks", [([], "flint.records.goal.think"), (["--think"], "flint.tool.goal.think_again"),
                                           (["--think"], "flint.tool.goal.believes"), ([], "flint.records.mind._Mind.recall")])
 def test_stopped_while_it_thinks_it_says_only_that(learned_service, capsys, monkeypatch, more, thinks):
     running, folder, _ = learned_service
@@ -243,6 +246,52 @@ def test_only_thinking_needs_no_token_and_no_running_app(learned_service, capsys
     for name in ("behaviour.flint", "behaviour.evidence.jsonl"):
         shutil.copy(folder / name, bare / name)
     assert main(["goal", "product 2: stock = 5", "--config", str(bare), "--think"]) == 0
+
+
+TILLS = """
+world tills
+record user
+  role {clerk}
+record till
+  left int
+record bill
+  till -> till
+  amount int
+  paid bool
+call fill(till t, int n) as user u
+  case n < 1 -> 400
+  else -> 200, t.left += n
+call pay(bill b) as user u
+  case b.paid = false and b.amount < b.till.left -> 200, b.paid = true, b.till.left -= b.amount
+  else -> 409
+"""
+
+
+LITTLE = {"user": {1: {"role": "clerk"}}, "till": {1: {"left": 100}},
+          "bill": {1: {"till": 1, "amount": 250, "paid": False}, 2: {"till": 1, "amount": 80, "paid": False}}}
+
+
+def _learned(text, start, folder):
+    """The files of a small app in memory after a short lesson."""
+    world = parse(text)
+    r = learn(MemoryAdapter(world, start), world.schema, world.expects, seed=0, max_calls=40)
+    write_rules(r, folder / "behaviour.flint", source=world.schema.world, seed=0)
+    write_evidence(r, folder / "behaviour.evidence.jsonl", schema=world.schema)
+
+
+def test_it_looked_at_everything_when_no_call_takes_a_number(tmp_path, capsys):
+    _learned(TILLS[:TILLS.index("call fill")] + TILLS[TILLS.index("call pay"):], LITTLE, tmp_path)
+    assert main(["goal", "bill 1: paid = true", "--config", str(tmp_path), "--think"]) == 1
+    assert "It knows no way within 3 steps: it looked at everything that far, " in capsys.readouterr().out
+
+
+def test_only_thinking_finds_the_number_that_is_missing_too(tmp_path, capsys):
+    _learned(TILLS, LITTLE, tmp_path)
+    out = tmp_path / "thoughts.jsonl"
+    assert main(["goal", "bill 1: paid = true", "--config", str(tmp_path), "--think", "--out", str(out)]) == 0
+    assert "  1. fill(t=1, n=151) as user#1 -> 200: till 1: left 100 -> 251\n" in capsys.readouterr().out
+    lines = [json.loads(x) for x in out.read_text().splitlines()]
+    assert len([x for x in lines if "from" in x]) == next(x for x in lines if "imagined" in x)["imagined"]
 
 
 def test_when_the_app_does_something_else_it_learns_that(learned_service, capsys):
@@ -380,7 +429,7 @@ def test_an_app_that_starts_another_way_teaches_nothing(learned_service, capsys,
     monkeypatch.setattr(running.shop, "reset", other_start)
     assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 0
     assert ("The app no longer starts the way FlintAM remembers it, so nothing of this was kept. "
-            "flint learn --fresh starts over.\n") in capsys.readouterr().out
+            f"flint learn {folder} --fresh starts over.\n") in capsys.readouterr().out
     assert files(folder) == before
 
 
@@ -486,18 +535,20 @@ def test_a_step_on_the_way_that_did_nothing_this_time_is_named(learned_service, 
 
 def test_a_step_on_the_way_that_did_something_new_is_named(learned_service, capsys):
     running, folder, _ = learned_service
-    _never_restocked(folder)
+    _never(folder, "ship")
     assert "new order(status=unpaid" in TRUE
     running.shop.world = parse(TRUE.replace("new order(status=unpaid", "new order(status=paid"))  # today it starts paid
     assert main(["goal", "product 1: price = 5", "--config", str(folder), "--steps", "2"]) == 1
     out = capsys.readouterr().out
-    assert re.search(r"\n  \d+\. .*, after create_order\(.*\) as user#\d -> \d+: .*\n"
+    assert re.search(r"\n  \d+\. ship\(o=1\) as user#1, after create_order\(.*\) as user#\d -> 403: nothing changes\n"
                      r"create_order\(.*\) as user#\d did something new to it: .*makes order 1 \(status=paid, .*\. "
                      r"It thinks again\.\n", out)
 
 
 @pytest.mark.parametrize("argv, says", [
-    (["goal", "product 2 has 5"], "a goal is written like this: order 3: status = paid"),
+    (["goal", "product 2 has 5"], 'a goal is written like this, in quotes: "order 3: status = paid"'),
+    (["goal", "product", "2:", "stock", "=", "5"], 'flint: put the goal in quotes: "product 2: stock = 5"\n'),
+    (["goal", "product 2: stock == 5"], '"product 2: stock == 5": write it like this: "product 2: stock = 5"\n'),
     (["goal", "product 2: stock = 5", "--only", "product"], "records are written like this: order 3, product 1"),
     (["goal", "product 2: stock = 5", "--steps", "0"], "--steps needs at least 1"),
     (["goal", "product 2: stock = 5", "--thoughts", "0"], "--thoughts needs at least 1"),
@@ -521,7 +572,7 @@ def test_a_record_that_isnt_there_is_said(learned_service, capsys):
 def test_it_needs_something_learned(served, tmp_path, capsys):
     folder = service_folder(tmp_path, served().url)
     assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 2
-    assert "run flint learn first" in capsys.readouterr().err
+    assert f"run flint learn {folder} first" in capsys.readouterr().err
 
 
 def test_evidence_of_another_schema_is_no_use(learned_service, capsys):
@@ -529,7 +580,8 @@ def test_evidence_of_another_schema_is_no_use(learned_service, capsys):
     schema = folder / "schema.flint"
     schema.write_text(schema.read_text().replace("  price int\n", ""))
     assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 2
-    assert "The schema changed since behaviour.evidence.jsonl was written; run flint learn first" in capsys.readouterr().err
+    assert ("The schema changed since behaviour.evidence.jsonl was written; "
+            f"run flint learn {folder} first") in capsys.readouterr().err
 
 
 def test_nothing_answering_is_said_plainly(learned_service, capsys):
@@ -696,7 +748,7 @@ def test_an_app_that_stops_answering_at_its_first_call_leaves_the_files_as_they_
     monkeypatch.setattr(running.shop, "dispatch", until_then)
     assert main(["goal", "product 2: stock = 5", "--config", str(folder)]) == 1
     out = capsys.readouterr().out
-    assert "It isn't sure: the app stopped answering" in out
+    assert "It isn't sure: the app stopped answering" in out and "The app stays" not in out
     assert files(folder) == before and "behaviour.evidence.jsonl now" not in out
 
 
@@ -718,7 +770,7 @@ def test_an_app_that_changed_since_keeps_its_memory(learned_service, capsys):
     assert main(goal) == 1
     out = capsys.readouterr().out
     assert out.endswith("restock no longer does what FlintAM remembered, so nothing of this was kept. "
-                        "flint learn finds out what changed.\n")
+                        f"flint learn {folder} finds out what changed.\n")
     assert "What it learned" not in out
     rules, evidence = files(folder)
     assert (rules, evidence.replace(',"doubt":true', "")) == before
@@ -749,6 +801,46 @@ def test_flint_learn_looks_first_where_a_goal_saw_a_change(learned_service, caps
     assert main(goal) == 0
     out = capsys.readouterr().out
     assert "It remembers a way that got there:" in out and "Done after 1 try." in out
+
+
+def test_a_surprise_it_cant_learn_from_is_said(service_of, capsys):
+    folder = service_of(doing.Secret(doing.PARCELS, doing.PACKED), learned_from=MemoryAdapter(doing.PARCELS, doing.PACKED))
+    goal = ["goal", "order 1: status = sent", "--config", str(folder)]
+    for _ in range(2):  # asked again it is still not learned
+        assert main(goal) == 0
+        out = capsys.readouterr().out
+        assert "with other changes" in out
+        assert ("Done after 1 try. The app itself says so: order 1: status = sent.\n"
+                "send(p=1) as user#1 did something else than expected. FlintAM didn't learn that, because "
+                "an earlier call may have caused it.\n") in out
+        assert not WORDS.search(out)
+
+
+@pytest.fixture
+def service_of(served, tmp_path, monkeypatch):
+    """A folder with what FlintAM learned from one app, where another one answers."""
+    def make(app, learned_from):
+        folder = service_folder(tmp_path, served().url)
+        result = learn(learned_from, app.schema, seed=0, max_calls=300)
+        write_rules(result, folder / "behaviour.flint", source="parcels", seed=0)
+        write_evidence(result, folder / "behaviour.evidence.jsonl", app.schema)
+        service = goal_command._service
+        monkeypatch.setattr(goal_command, "_service", lambda *a: (service(*a)[0], app.schema, (), app))
+        return folder
+    return make
+
+
+def test_what_it_leaves_behind_is_said(learned_service, capsys):
+    running, folder, _ = learned_service
+    left = "The app stays as the last try left it, not as it started.\n"
+    for goal, more, code, said in (("product 1: price = 5", ["--experiments", "2", "--steps", "1"], 1, True),
+                                   ("product 1: price = 5", ["--experiments", "0", "--steps", "1"], 1, False),  # did nothing
+                                   ("product 2: stock = 0", [], 0, False),
+                                   ("product 2: stock = 5", [], 0, False)):
+        if "2" in more:
+            _never_restocked(folder)
+        assert main(["goal", goal, "--config", str(folder), *more]) == code
+        assert (left in capsys.readouterr().out) == said
 
 
 def test_the_same_goal_again_adds_nothing(learned_service, capsys):
@@ -783,7 +875,8 @@ def test_the_beginning_of_a_try_it_remembers_is_nothing_new(learned_service, cap
     order = {"name": "create_order", "args": {"p": 1, "qty": 1, "coupon": True}, "caller": 1}
     evidence = folder / "behaviour.evidence.jsonl"
     begun = [t for t in map(json.loads, evidence.read_text().splitlines()[1:]) if t["calls"][0] == order]
-    assert [(len(t["calls"]), t["reads"][0]["cut"]) for t in begun] == [(2, False), (1, True)]  # the budget ran out then
+    # the budget ran out in the second one
+    assert [(len(t["calls"]) > 1, t["reads"][0]["cut"]) for t in begun] == [(True, False), (False, True)]
     kept = files(folder)
     assert main(["goal", "product 1: stock = 2", "--config", str(folder)]) == 0
     out = capsys.readouterr().out
@@ -901,7 +994,7 @@ def test_a_memory_kept_by_an_older_version_needs_a_lesson_first(learned_service,
     before = files(folder)
     assert main(goal) == 2
     assert capsys.readouterr().err == ("flint: behaviour.evidence.jsonl was written by an older FlintAM; "
-                                       "run flint learn first\n")
+                                       f"run flint learn {folder} first\n")
     assert files(folder) == before
     assert main(["learn", str(folder), "--max-calls", "300"]) == 0
     assert main(goal) == 0

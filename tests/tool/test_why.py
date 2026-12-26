@@ -3,7 +3,7 @@ from flint.records.lang import parse
 from flint.records.schema import Call
 from flint.tool.why import why
 
-from toolworlds import EXCEPTION, START
+from toolworlds import EXCEPTION, SHOP, START
 
 
 def coupon_sequence(coupon: bool) -> list[Call]:
@@ -22,7 +22,7 @@ def test_why_isolates_coupon():
     r = why(adapter, world, coupon_sequence(True), expect=200)
     assert r.reproduced
     assert [c.name for c in r.calls] == ["create_order", "pay", "ship", "cancel"]
-    assert r.call == "cancel"
+    assert r.call == "cancel" and r.said == r.code
     assert r.case == 1  # case o.status = shipped and o.coupon = true
     by_path = {t.left: (value, code) for t, value, code in r.deciding}
     assert by_path[("o", "coupon")] == (False, 409)  # without the coupon, cancel is refused
@@ -45,6 +45,14 @@ def test_why_default_failure_is_an_error_code():
     assert r.reproduced  # 409 is an error code
     assert [c.name for c in r.calls][-1] == "cancel"
     assert "restock" not in [c.name for c in r.calls]
+
+
+def test_why_says_when_the_rules_get_it_wrong():
+    """With a coupon a shipped order can be cancelled, which the rules don't know."""
+    r = why(MemoryAdapter(parse(EXCEPTION), START), parse(SHOP), coupon_sequence(True), expect=200)
+    assert r.reproduced and (r.code, r.said) == (200, 409)
+    assert [c.name for c in r.calls] == ["create_order", "pay", "ship", "cancel"]
+    assert r.deciding == [] and r.experiments == 0  # no test of that case can explain it
 
 
 OWNED = """world owned

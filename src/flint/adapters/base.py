@@ -15,12 +15,26 @@ class AdapterError(RuntimeError):
     """The system could not be reached or answered in a way the adapter can't use."""
 
 
-class Unreadable(AdapterError):
-    """The system refused to show a record, or to list a type, with this code."""
+class NoAnswer(AdapterError):
+    """Nothing answered at the system's address."""
+
+
+class NothingThere(AdapterError):
+    """The system answers, and shows none of the records it had at its start."""
+
+
+class Refused(AdapterError):
+    """The system answered, but not as it has to, with this code."""
+
+    only: str | None = None  # the type it refused to list, when it did show records of other types
 
     def __init__(self, message: str, code: int):
         super().__init__(message)
         self.code = code
+
+
+class Unreadable(Refused):
+    """The system refused to show a record, or to list a type, with this code."""
 
 
 class Overloaded(AdapterError):
@@ -67,6 +81,10 @@ class Counted:
     @property
     def resets(self) -> int:
         return self.inner.resets
+
+    def missing_fields(self) -> list[tuple[str, str]]:
+        """What the inner adapter says of fields that no record had, if it can tell."""
+        return getattr(self.inner, "missing_fields", list)()
 
     def _check(self) -> None:
         if self.used + 1 > self.max_calls:

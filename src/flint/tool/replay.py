@@ -414,8 +414,12 @@ class Replays:
         self.known = Known(filled=_filled(evidence))
         self.slow: list[int] = []  # the tries that matched only with the pauses
         self.made = 0  # tries made by `all`
-        self.stopped: str | None = None  # why it could not make the others
+        self.error: AdapterError | None = None  # why it could not make the others
         self._shown: Counter[tuple | None] = Counter()  # differences the pauses did not change: in how many tries
+
+    @property
+    def stopped(self) -> str | None:
+        return str(self.error) if self.error else None
 
     def __call__(self, t) -> list[Step]:
         while True:  # each time round leaves out something more
@@ -461,7 +465,7 @@ class Replays:
                 for d in early:
                     d[1:] = self(d[0]), len(self.known.moving)
         except AdapterError as e:
-            self.stopped = str(e)
+            self.error = e
         yield from ((t, steps) for t, steps, _ in differ)
 
 
@@ -471,5 +475,5 @@ def replay_all(adapter: Adapter, tries) -> dict[int, bool]:
     again = Replays(adapter, tries)
     out = {t.n: matches(t, steps) for t, steps in again.all(tries)}
     if again.stopped:
-        raise AdapterError(again.stopped)
+        raise again.error
     return out

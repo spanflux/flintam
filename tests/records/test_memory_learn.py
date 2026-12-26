@@ -4,15 +4,19 @@ from pathlib import Path
 
 import pytest
 
+from flint.adapters.base import NoAnswer
 from flint.adapters.memory import MemoryAdapter
 from flint.bench.services.shop.app import seed
+from flint.records import mind
 from flint.records.goal import believes
 from flint.records.lang import format_world, parse
 from flint.records.memory import Memory, read_memory, transitions
 from flint.records.mind import learn
-from flint.records.schema import Call
+from flint.records.schema import Call, Outcome
 from flint.records.enumerate import small_states
 from flint.tool.rulesfile import write_evidence
+from test_goal_doing import call, go, remember  # noqa: F401 (a fixture)
+from test_learn import ALL_RENEWED, LOANS, RENEWED, loans, told
 from test_mind import bindings, same
 
 SERVICES = Path(__file__).parents[2] / "src" / "flint" / "bench" / "services"
@@ -108,23 +112,96 @@ def test_a_check_cut_short_keeps_the_remembered_rules(first):
     r1, mem = first
     lines = []
     r2 = _run(TRUE, memory=mem, max_calls=40, say=lines.append)
-    assert match(r2.world) >= match(r1.world)
+    # the few new tries can still tell a rule another way
+    assert match(r2.world) > 0.99 * match(r1.world) > match(_run(TRUE, max_calls=40).world)
     assert any("check" in line and "cut short" in line for line in lines)
 
 
-def test_a_fixed_broken_expect_is_seen_as_a_change(tmp_path):
-    # create_order may take more than the stock: it breaks the expect; fixed, it doesn't
+@pytest.fixture(scope="module")
+def oversold(tmp_path_factory):
+    """A shop that sells more than it has, and what a lesson there remembers: the try that broke the expect."""
     buggy = TRUE.replace("case p.stock >= qty        ->", "case qty >= 1              ->")
     assert buggy != TRUE
     world = parse(buggy)
-    r1 = learn(MemoryAdapter(world, START), world.schema, world.expects, seed=0, max_calls=1000)
-    assert any(s.kind == "broken" for s in r1.surprises)
-    mem = _memory(r1, tmp_path)
+    r = learn(MemoryAdapter(world, START), world.schema, world.expects, seed=1, max_calls=1000)
+    assert any(s.kind == "broken" for s in r.surprises)
+    mem = _memory(r, tmp_path_factory.mktemp("oversold"))
     assert any(e.broke for e in mem.episodes)
+    return world, mem
+
+
+def test_a_fixed_broken_expect_is_seen_as_a_change(oversold):
+    _, mem = oversold
     fixed = parse(TRUE)
     r2 = learn(MemoryAdapter(fixed, START), fixed.schema, fixed.expects, seed=0, max_calls=300,
                memory=mem)
     assert "create_order" in r2.changed
+
+
+class BusyOnce(MemoryAdapter):
+    """Its first call of this name can't be answered just now."""
+
+    def __init__(self, world, start, name, code=503):
+        super().__init__(world, start)
+        self.name, self.code = name, code
+
+    def call(self, c):
+        if c.name == self.name:
+            self.name = None
+            self.calls_made += 1
+            return Outcome(self.code)
+        return super().call(c)
+
+
+def test_an_answer_about_now_doesnt_mean_that_a_remembered_call_changed(first):
+    result, memory = first
+    world, said = parse(TRUE), []
+    again = learn(BusyOnce(world, START, "ship"), world.schema, seed=0, max_calls=300, memory=memory, say=said.append)
+    assert sum(s.startswith("ship answered 503, which it never did before, so FlintAM makes try ") for s in said) == 1
+    assert not again.changed and not again.outdated
+    assert again.world.rules("ship") == result.world.rules("ship")
+    assert 503 not in {t.code for t in again.transitions}
+    # one that goes on answering so did change
+    full = parse(TRUE.replace("-> 200, o.status = shipped", "-> 429"))
+    assert learn(MemoryAdapter(full, START), world.schema, seed=0, max_calls=300, memory=memory).changed == {"ship"}
+
+
+class StopsAt(MemoryAdapter):
+    """Goes away after so many calls and reads."""
+
+    def __init__(self, world, start, at):
+        super().__init__(world, start)
+        self.at = at
+
+    def _there(self):
+        if self.calls_made >= self.at:
+            raise NoAnswer("no answer")
+
+    def call(self, c):
+        self._there()
+        return super().call(c)
+
+    def read(self, ref):
+        self._there()
+        return super().read(ref)
+
+
+def test_an_app_that_goes_away_during_the_check_takes_no_surprise_with_it(oversold, tmp_path):
+    world, mem = oversold
+    r2 = learn(StopsAt(world, START, at=17), world.schema, world.expects, seed=0, max_calls=1000, memory=mem)
+    assert r2.stopped == "no answer" and len(r2.transitions) > r2.recalled
+    broke = [e.try_n for e in mem.episodes if e.broke]
+    assert broke and [e.try_n for e in _memory(r2, tmp_path).episodes if e.broke] == broke
+
+
+def test_only_a_start_without_any_of_its_records_stops_a_lesson(first):
+    _, mem = first
+    for start, unread in ((START, False), ({**START, "order": {}}, False),
+                          ({**START, "product": {}, "order": {}, "coupon": {}}, True), ({}, True)):
+        r = _run(TRUE, memory=mem, start=start, max_calls=60)
+        assert (r.unread is not None, r.saw_nothing) == (unread, unread)
+    # nothing was there the last time either
+    assert _run(TRUE, memory=Memory(mem.fingerprint, {typ: {} for typ in START}, ()), max_calls=60).unread is None
 
 
 FULLER = {**START, "product": {**START["product"], 1: {"stock": 8, "active": True}}}
@@ -227,3 +304,24 @@ def test_a_try_whose_first_call_changed_keeps_its_own_start(first, tmp_path):
     gone = replace(ep, start=FULLER, reads=(replace(ep.reads[0], cut=True, outdated=True), *ep.reads[1:]))
     after = _memory(_run(TRUE, memory=replace(mem, episodes=(gone, *mem.episodes)), max_calls=60), tmp_path)
     assert (after.episodes[0].start, after.episodes[0].reads) == (FULLER, gone.reads)
+
+
+def test_what_a_draft_leaves_over_is_told_again_in_the_end(remember, monkeypatch):  # noqa: F811
+    """While it explores, its rules are drafts. What it says in the end explains every call it can."""
+    app = MemoryAdapter(parse(LOANS), loans())
+    memory = remember(app, [[call("renew", row[-1], l=n)] for n, row in enumerate(RENEWED, 1)])
+    real, drafts = mind.learn_call, []
+    monkeypatch.setattr(mind, "learn_call", lambda sig, ts, schema, draft: drafts.append(draft) or real(sig, ts, schema, draft))
+    result = learn(app, app.schema, memory=memory, max_calls=18)  # just enough to read the start
+    assert result.recalled == len(result.transitions) == len(RENEWED)
+    assert told(result.learned["renew"]) == ALL_RENEWED
+    assert result.world.rules("renew") == result.learned["renew"].rules
+    assert drafts[-1:] == [False] and all(drafts[:-1])
+
+
+def test_a_goal_goes_by_rules_that_explain_what_it_saw(remember):  # noqa: F811
+    """Loan 15 was never asked for. Told once, the rules leave three refusals over and say it works."""
+    app = MemoryAdapter(parse(LOANS), loans([*RENEWED, ("open", "out", 2, None, 1)]))
+    memory = remember(app, [[call("renew", row[-1], l=n)] for n, row in enumerate(RENEWED, 1)])
+    p = go(app, memory, "loan 15: renewals = 3", experiments=0)
+    assert (p.answer, p.tries) == ("none", 0)

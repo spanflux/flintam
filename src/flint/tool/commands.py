@@ -10,17 +10,20 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
-from flint.adapters.base import AdapterError, Counted
+from flint.adapters.base import AdapterError, Counted, NoAnswer, NothingThere, Refused
 from flint.adapters.config import ConfigError, ServiceConfig, load_config
 from flint.adapters.draft import draft_config
 from flint.adapters.http import HttpAdapter
 from flint.records.experiment import Domain
 from flint.records.lang import format_case, parse_expects, parse_schema
-from flint.records.mind import _word, learn
+from flint.records.mind import BY_HAND, LearnResult, _word, learn
 from flint.records.rules import Expect
 from flint.records.schema import Call, Schema
 from flint.tool.diff import compare_domain, diff
@@ -28,11 +31,15 @@ from flint.tool.replay import ANY, RecordChange, Replays, Step, matches, same_ou
 from flint.records.memory import Memory, fingerprint, read_memory
 from flint.tool.rulesfile import (
     EVIDENCE_NAME,
+    learned_from,
+    missed_in,
     read_evidence,
     read_rules,
     read_start,
+    seen_of,
     surprise_line,
     unchecked_line,
+    unexplained_line,
     write_evidence,
     write_rules,
 )
@@ -80,6 +87,9 @@ def confirm_hosts(hosts: list[str] | None) -> set[str]:
 
 def _service(config_arg: str | None, hosts: list[str] | None
              ) -> tuple[ServiceConfig, Schema, tuple[Expect, ...], HttpAdapter]:
+    if not config_arg and not is_service("."):
+        raise ConfigError("there is no flint.toml in this folder. Go to the folder that has it, "
+                          "or name that with --config")
     config = load_config(Path(config_arg) if config_arg else Path.cwd())
     if not config.schema_file.is_file():
         raise ConfigError(f"no schema file at {config.schema_file} (set `schema` in flint.toml)")
@@ -103,9 +113,19 @@ def _seed_of(rules: Path) -> int:
     return int(m[1]) if m else 0
 
 
-def _need(path: Path, hint: str) -> Path:
+def _from_here(folder: Path, option: str = "--config ") -> str:
+    """What a command typed from here has to be told to be about the service in `folder`."""
+    return "" if folder.resolve() == Path.cwd().resolve() else f" {option}{shlex.quote(str(folder))}"
+
+
+def learn_command(folder: Path) -> str:
+    """`flint learn` as it has to be typed from here to learn the service in `folder`."""
+    return f"flint learn{_from_here(folder, '')}"
+
+
+def _need(path: Path) -> Path:
     if not path.is_file():
-        raise ConfigError(f"no {path.name} in {path.parent}; {hint}")
+        raise ConfigError(f"no {path.name} in {path.parent}; run {learn_command(path.parent)} first")
     return path
 
 
@@ -125,17 +145,52 @@ def _memory_of(config: ServiceConfig, schema: Schema) -> Memory | None:
     return memory
 
 
+def hint(e: AdapterError | None) -> str:
+    """What to look at when the app couldn't be reached, or when it may not be the one that answered."""
+    if isinstance(e, NoAnswer):
+        return " Is it running?"
+    if isinstance(e, Refused) and e.only:
+        return f" Other records could be read, so check [records.{e.only}] in flint.toml."
+    if isinstance(e, Refused) and (e.code < 400 or e.code in (404, 405)):
+        return " Another app may be answering at the address in flint.toml."
+    return ""
+
+
+@contextmanager
+def _with_hint() -> Iterator[None]:
+    """An app that can't be reached ends the command with one line, and what to look at."""
+    try:
+        yield
+    except AdapterError as e:
+        raise AdapterError(f"{e}.{asks}" if (asks := hint(e)) else str(e)) from None
+
+
+def _why_nothing(config: ServiceConfig, result: LearnResult) -> str:
+    """Why a lesson ended before it saw anything."""
+    if result.stopped == BY_HAND:
+        return "You stopped it before FlintAM tried anything new."
+    e = result.unread
+    if isinstance(e, NoAnswer):
+        return f"Nothing answered at {config.base}. Start the service first, then run this again."
+    if e is not None:
+        over = f" If that is right, {learn_command(config.folder)} --fresh starts over."
+        return (f"The start of the app at {config.base} couldn't be read ({e})."
+                + (over if isinstance(e, NothingThere) else hint(e)))
+    return f"The app at {config.base} stopped answering before FlintAM could try anything ({result.stopped})."
+
+
 def _learn_and_write(config: ServiceConfig, schema: Schema, expects, adapter, seed: int,
                      max_calls: int, dated: bool, write_if_stopped: bool = True,
                      memory: Memory | None = None, library=None) -> int:
+    """The exit code: 2 when nothing was written."""
     result = learn(adapter, schema, expects, seed=seed, max_calls=max_calls,
                    say=lambda s: print(s, flush=True), memory=memory, library=library,
                    keep_stopped=write_if_stopped)
     rules = config.folder / RULES_NAME
-    if result.stopped and not result.tries:
-        print(f"\nNothing answered at {config.base}. Start the service first, then run this again. "
-              f"{RULES_NAME} was not changed.")
-        return 1
+    if result.saw_nothing:
+        print(f"\n{_why_nothing(config, result)} "
+              + (f"{RULES_NAME} was not changed." if rules.is_file() else "Nothing was written."))
+        return 2
     if result.stopped and not write_if_stopped:
         print(f"\nThe service stopped answering during relearning: {result.stopped}. "
               f"{RULES_NAME} was not rewritten.")
@@ -153,9 +208,11 @@ def _learn_and_write(config: ServiceConfig, schema: Schema, expects, adapter, se
     if result.surprises:
         print("Surprises:")
         for s in result.surprises:
-            print(f"  {surprise_line(s)}")
+            print(f"  {surprise_line(s, _from_here(config.folder))}")
     else:
         print("No surprises.")
+    if wrong := unexplained_line(result.world, learned_from(result)):
+        print(f"Not explained: {wrong}. {RULES_NAME} lists the tries.")
     if result.unchecked:
         print("Not checked:")
         for ex in result.unchecked:
@@ -320,7 +377,7 @@ def _recorded(s: Step) -> str:
 
 def cmd_replay(args) -> int:
     config, _, _, adapter = _service(args.config, args.allow_host)
-    tries = read_evidence(_need(config.folder / EVIDENCE_NAME, "run flint learn first"))
+    tries = read_evidence(_need(config.folder / EVIDENCE_NAME))
     if args.n is not None:
         chosen = [t for t in tries if t.n == args.n]
         if not chosen:
@@ -358,7 +415,8 @@ def cmd_replay(args) -> int:
     if args.n is None and len(chosen) < len(tries):
         print(_past_note(len(tries) - len(chosen)))
     if again.stopped:
-        raise AdapterError(again.stopped)
+        with _with_hint():
+            raise again.error
     if bad:
         print(f"{bad} of {len(chosen)} tries differ from what was recorded.")
         return 1
@@ -418,12 +476,12 @@ def _read_calls(path: Path, schema: Schema) -> list[Call]:
 
 def cmd_why(args) -> int:
     config, schema, _, adapter = _service(args.config, args.allow_host)
-    world = read_rules(_need(config.folder / RULES_NAME, "run flint learn first"))
+    world = read_rules(_need(config.folder / RULES_NAME))
     expect = args.expect
     if args.calls:
         calls = _read_calls(args.calls, schema)
     else:
-        tries = read_evidence(_need(config.folder / EVIDENCE_NAME, "run flint learn first"))
+        tries = read_evidence(_need(config.folder / EVIDENCE_NAME))
         t = next((t for t in tries if t.n == args.n), None)
         if t is None:
             raise ValueError(f"no try {args.n} in {EVIDENCE_NAME}")
@@ -436,7 +494,8 @@ def cmd_why(args) -> int:
             raise ValueError(f"no call named {c.name!r} in {config.schema_file.name}")
     if not calls:
         raise ValueError("why needs at least one call")
-    r = why(Counted(adapter, args.max_calls), world, calls, expect)
+    with _with_hint():
+        r = why(Counted(adapter, args.max_calls), world, calls, expect)
     last = calls[-1]
     if not r.reproduced:
         wanted = f"{expect}" if expect is not None else "an error code (400 or more)"
@@ -444,7 +503,10 @@ def cmd_why(args) -> int:
         return 1
     print(f"Reproduced: {call_text(last)} answered {r.code}.")
     if len(r.calls) < r.original:
-        print(f"Shortened from {r.original} to {len(r.calls)} calls: {_calls_text(r.calls)}")
+        print(f"Shortened from {r.original} to {len(r.calls)} call{'s' if len(r.calls) != 1 else ''}: "
+              f"{_calls_text(r.calls)}")
+    elif len(r.calls) == 1:
+        print(f"It takes only this call: {_calls_text(r.calls)}")
     else:
         print(f"Every one of the {len(r.calls)} calls is needed: {_calls_text(r.calls)}")
     if r.case < 0:
@@ -452,6 +514,10 @@ def cmd_why(args) -> int:
               f"or a user that doesn't (401).")
         return 0
     case = world.rules(r.call).cases[r.case]
+    if r.said != r.code:
+        print(f"The rules get this wrong: they say {r.said}, by {r.call}: {format_case(case)}")
+        print(f"FlintAM doesn't know yet why it answered {r.code}. Another flint learn may find out.")
+        return 1
     print(f"Decided by {r.call}: {format_case(case)}")
     if not case.tests:
         print("  (the else case: none of the cases above it held)")
@@ -465,6 +531,8 @@ def cmd_why(args) -> int:
     if reasons:
         print(f"So {r.call} answered {r.code} because of this case's tests; " + "; ".join(reasons) + ".")
     print(f"{r.experiments} experiment{'s' if r.experiments != 1 else ''}.")
+    if wrong := [] if args.calls else missed_in(config.folder / EVIDENCE_NAME, args.n, world):
+        print(f"The rules don't explain all of try {args.n}: {', '.join(wrong)}.")
     return 0
 
 
@@ -482,7 +550,7 @@ def _what_if_domain(schema: Schema, worlds, start, tries) -> Domain:
 
 def cmd_what_if(args) -> int:
     folder = _folder(args.config)
-    old = read_rules(_need(folder / RULES_NAME, "run flint learn first"))
+    old = read_rules(_need(folder / RULES_NAME))
     evidence = folder / EVIDENCE_NAME
     tries = read_evidence(evidence) if evidence.is_file() else []
     start = read_start(evidence) if evidence.is_file() else {}
@@ -499,6 +567,9 @@ def cmd_what_if(args) -> int:
                   f"apply where it doesn't. To change one of them, give the same tests it has.")
     dom = _what_if_domain(old.schema, [old, new], start, tries)
     diffs = what_if(old, new, start, tries, old.schema, dom, depth=args.depth)
+    about = {r.sig.name for r in new.calls if r != old.rules(r.sig.name)} | {c.name for d in diffs for c in d.example}
+    if wrong := unexplained_line(old, seen_of(evidence, about) if tries else []):
+        print(f"The rules don't explain {wrong}, so what follows may be wrong about them.")
     cut = (f"The search was cut off at {whatif.MAX_STATES:,} states, so sequences of "
            f"{args.depth} calls were not all tried.")
     if not diffs and diffs.cut_short:
@@ -567,7 +638,7 @@ def _headline(r, total: int) -> str:
     if r.stopped is None:
         return f"{bad} of {total} recorded tries no longer match (tries {shown})."
     if not r.compared:
-        return f"No recorded try was compared: {r.stopped}."
+        return f"No recorded try was compared: {r.stopped}.{hint(r.error)}"
     return (f"The service stopped answering after {r.compared} of {total} recorded tries: {r.stopped}. "
             f"No rules compared.\n" + (f"{bad} tries no longer match (tries {shown})." if bad > 1 else
                                        f"1 try no longer matches (try {shown})." if bad else
@@ -582,6 +653,8 @@ def _notes(r) -> list[str]:
         notes.append(_moving_note(r.moving))
     if r.start and r.mismatched:
         notes.append(_start_note(r.start))
+    if r.unlearned:
+        notes.append(f"No rules compared: {r.unlearned}.")
     if r.stopped is None and any(ch.unreadable for _, ch, _ in r.records):
         notes.append("No rules compared: a record can't be read any more, so they can't be learned again.")
     return notes
@@ -602,61 +675,62 @@ def _way_out(r) -> list[str]:
             "and run flint learn again."]
 
 
-def _unshown_note(r) -> str:
+def _unshown_note(r, where: str, mark: str = "") -> str:
     return (("More that differs: " if r.changed or r.records else "See how: ")
-            + ", ".join(f"flint replay {n}" for n in r.unshown))
+            + ", ".join(f"{mark}flint replay {n}{where}{mark}" for n in r.unshown))
 
 
-def diff_markdown(r, total: int) -> str:
-    """The diff as Markdown, for a CI job's summary page (GitHub's step summary)."""
+def diff_markdown(r, total: int, where: str = "") -> str:
+    """The diff as Markdown, for a CI job's summary page (GitHub's step summary). `where` is what
+    its commands need to be told outside the service's folder."""
     out = ["## flint diff", "", *_headline(r, total).replace("\n", "\n\n").splitlines(), ""]
     for note in _notes(r):
         out += [note, ""]
     if r.learned is not None and r.learned.stopped:
         out += [f"The service stopped answering during relearning: {r.learned.stopped}. "
-                f"No rules were compared.", ""]
+                f"No rules were compared.{hint(r.learned.unread)}", ""]
     elif r.learned is not None and not r.changed:
         out += [_same_rules(r), ""]
     for name, a, b, n in r.changed:
         out += [f"### {name}", "", "```", f"was  {a}", f"now  {b}", "```"]
         if n:
-            out.append(f"Shown by try {n}. Rerun it with `flint replay {n}`.")
+            out.append(f"Shown by try {n}. Rerun it with `flint replay {n}{where}`.")
         out.append("")
     if r.records:
         out += ["### Changed records", ""]
-        out += [f"- `{name}`: `{_was_now(ch).replace(' was', '` was', 1)} (`flint replay {n}`)"
+        out += [f"- `{name}`: `{_was_now(ch).replace(' was', '` was', 1)} (`flint replay {n}{where}`)"
                 for name, ch, n in r.records]
         out.append("")
     for note in _way_out(r):
         out += [note, ""]
     if r.unshown:
-        out += [re.sub(r"flint replay \d+", r"`\g<0>`", _unshown_note(r)), ""]
+        out += [_unshown_note(r, where, "`"), ""]
     if r.learned is not None and not r.learned.stopped:
-        out += ["If the change is intended, run `flint diff --accept` and commit the rewritten "
+        out += [f"If the change is intended, run `flint diff{where} --accept` and commit the rewritten "
                 f"`{RULES_NAME}` and `{EVIDENCE_NAME}` with it.", ""]
     return "\n".join(out) + "\n"
 
 
-def _print_records(records) -> None:
+def _print_records(records, where: str) -> None:
     if records:
         print("Changed records:")
     for name, ch, n in records:
         print(f"  {name}")
         print(f"    {_was_now(ch)}")
-        print(f"    shown by try {n}. Rerun: flint replay {n}")
+        print(f"    shown by try {n}. Rerun: flint replay {n}{where}")
 
 
 def cmd_diff(args) -> int:
     config, schema, expects, adapter = _service(args.config, args.allow_host)
-    rules = _need(config.folder / RULES_NAME, "run flint learn first")
+    rules = _need(config.folder / RULES_NAME)
     committed = read_rules(rules)
-    tries = read_evidence(_need(config.folder / EVIDENCE_NAME, "run flint learn first"))
+    tries = read_evidence(_need(config.folder / EVIDENCE_NAME))
     seed = args.seed if args.seed is not None else _seed_of(rules)
     r = diff(adapter, committed, tries, schema, seed=seed, max_calls=args.max_calls)
-    summary = Path(args.summary) if getattr(args, "summary", None) else None
+    summary, where = Path(args.summary) if getattr(args, "summary", None) else None, _from_here(config.folder)
     if summary is not None:
         with summary.open("a") as f:
-            f.write(diff_markdown(r, len(tries) - r.past))
+            f.write(diff_markdown(r, len(tries) - r.past, where))
     print(_headline(r, len(tries) - r.past))
     for note in _notes(r):
         print(note)
@@ -664,11 +738,11 @@ def cmd_diff(args) -> int:
         return 0
     if r.learned is not None and r.learned.stopped:
         print(f"The service stopped answering during relearning: {r.learned.stopped}; "
-              f"no rules compared.")
+              f"no rules compared.{hint(r.learned.unread)}")
     if r.stopped or r.learned is not None and r.learned.stopped:
-        _print_records(r.records)
+        _print_records(r.records, where)
         if r.unshown:
-            print(_unshown_note(r))
+            print(_unshown_note(r, where))
         if args.accept:
             print(f"{RULES_NAME} was not rewritten.")
         return 2
@@ -679,14 +753,14 @@ def cmd_diff(args) -> int:
             print(f"    was  {a}")
             print(f"    now  {b}")
             if n:
-                print(f"    shown by try {n}. Rerun: flint replay {n}")
+                print(f"    shown by try {n}. Rerun: flint replay {n}{where}")
     elif r.learned is not None:
         print(_same_rules(r))
-    _print_records(r.records)
+    _print_records(r.records, where)
     for note in _way_out(r):
         print(note)
     if r.unshown:
-        print(_unshown_note(r))
+        print(_unshown_note(r, where))
     if args.accept and r.learned is None:  # what can't be read can't be learned again
         print(f"{RULES_NAME} was not rewritten.")
         return 1
@@ -695,7 +769,8 @@ def cmd_diff(args) -> int:
         return _learn_and_write(config, schema, expects, adapter, seed, args.max_calls, False,
                                 write_if_stopped=False)
     if r.learned is not None:
-        print(f"Run flint diff --accept to {'take the new rules' if r.changed else 'record what the service does now'}.")
+        print(f"Run flint diff{where} --accept to "
+              f"{'take the new rules' if r.changed else 'record what the service does now'}.")
     return 1
 
 

@@ -130,6 +130,11 @@ def _stamp() -> str:
 def _cmd_learn(args) -> int:
     from flint.tool.commands import is_service, learn_service
 
+    if args.game is None:
+        if not is_service("."):
+            raise ValueError("there is no flint.toml in this folder. Give flint learn a folder that has one, "
+                             "an address such as http://localhost:3000, or a game such as balloons")
+        args.game = "."
     if is_service(args.game):
         return learn_service(args)
     from flint.tool.start import is_url, learn_url
@@ -610,7 +615,8 @@ def _tool_parsers(sub) -> None:
     p.add_argument("--think", action="store_true", help="only think: say the way and do nothing")
     p.add_argument("--steps", type=int, default=STEPS, help=f"calls it looks ahead (default {STEPS})")
     p.add_argument("--thoughts", type=int, default=THOUGHTS,
-                   help=f"calls it may imagine each time it thinks (default {THOUGHTS})")
+                   help=f"calls it may imagine each time it thinks (default {THOUGHTS}); when it finds no "
+                        "way, it may imagine a third more, close to the goal")
     p.add_argument("--experiments", type=int, default=EXPERIMENTS,
                    help=f"things it never tried that it may try when it knows no way (default {EXPERIMENTS}; "
                         "0: only go by what it knows)")
@@ -667,8 +673,8 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(run=_cmd_random)
     p = sub.add_parser("learn", help="watch FlintAM learn a game, or a service (its address, a "
                                      "flint.toml or its folder), and print its rules")
-    p.add_argument("game", help="a game; a service's address, such as http://localhost:3000; "
-                                "or a flint.toml or a folder holding one")
+    p.add_argument("game", nargs="?", help="a game; a service's address, such as http://localhost:3000; "
+                                           "or a flint.toml or a folder holding one (default: this folder)")
     p.add_argument("--seed", type=int, default=0, help="the same seed repeats a run exactly (default 0)")
     p.add_argument("--library", help="games: a saved concept library (JSON)")
     p.add_argument("--out", default="results", help="games: folder for the trace")
@@ -776,6 +782,9 @@ def main(argv: list[str] | None = None) -> int:
     except (ParseError, ValueError) as e:
         print(f"flint: {e}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        print("flint: you stopped it", file=sys.stderr)
+        return 130
     except Exception:
         if args.command not in ("diff", "replay"):
             raise

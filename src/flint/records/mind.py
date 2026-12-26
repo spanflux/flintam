@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import Callable, Set
 from dataclasses import dataclass, field, replace
 
-from flint.adapters.base import Adapter, AdapterError, BudgetSpent, Counted, Overloaded
+from flint.adapters.base import Adapter, AdapterError, BudgetSpent, Counted, NothingThere, Overloaded, Refused
 from flint.mind.trace import Trace
 from flint.records.engine import broken, step
 from flint.records.experiment import (
@@ -63,6 +63,11 @@ LOOK_SHARE = 0.05  # of the budget, for reading records a call has no reason to 
 UNLINKED_MOST = 10  # records of a type that nothing leads to are read around a call up to this many
 START = "(start)"  # the call named by an expect broken in the reset state
 LATER = {429, 502, 503, 504}  # too many requests, or it can't be reached: an answer about now, not about its rules
+BY_HAND = "you stopped it"
+
+
+class TooFew(ValueError):
+    """The calls allowed can't even read the system's start."""
 
 
 @dataclass
@@ -108,6 +113,13 @@ class LearnResult:
     outdated: frozenset[int] = frozenset()  # those of `cut` that a call did before it changed
     # remembered try -> where it began and its last reads, when it is learned from only up to these
     beyond: dict[int, tuple[State, tuple[Read, ...]]] = field(default_factory=dict)
+    unread: AdapterError | None = None  # why the start couldn't be read; `start` is not the whole start then
+
+    @property
+    def saw_nothing(self) -> bool:
+        """Whether the system failed before it showed anything new. There is nothing to write down
+        then, and what was written before is worth more than this."""
+        return self.stopped is not None and len(self.transitions) == self.recalled
 
 
 def _show(call: Call, state: State, schema: Schema) -> str:
@@ -151,7 +163,7 @@ class _Mind:
 
     def __init__(self, adapter: Adapter, schema: Schema, expects: tuple[Expect, ...], seed: int,
                  max_calls: int, say: Callable[[str], None], trace: Trace | None,
-                 only: frozenset[str] | None, keep: World | None):
+                 only: frozenset[str] | None, keep: World | None, drafts: bool = False):
         if only is not None and keep is None:
             raise ValueError("learning only some calls needs the rules to keep for the others")
         names = {s.name for s in schema.calls}
@@ -168,6 +180,7 @@ class _Mind:
         self.keep = keep
         self.resets0 = adapter.resets
         self.start: State = {}
+        self.start_read = False
         self.transitions: list[Transition] = []
         self.cut: set[int] = set()  # transitions whose read-back the budget cut short, and the outdated ones
         self.outdated: set[int] = set()  # those remembered of a call that does something else by now
@@ -210,6 +223,7 @@ class _Mind:
         self.unlinked_read: set[str] = set()  # those of them that were read after a call
         self.unlinked_cost = 0  # calls used for that while learning
         self.known: dict[str, tuple[list, Learned]] = {}  # call -> the evidence learned from, and what
+        self.drafts = drafts  # its rules are drafts, until it settles
         self.world, self.learned = self._learn_all()
         self._flag()
 
@@ -264,7 +278,7 @@ class _Mind:
             old, learned = self.known[name]
             if len(old) == len(own) and all(i == j and a is b for (i, a), (j, b) in zip(old, own)):
                 return learned
-        learned = learn_call(self.schema.call(name), evidence, self.schema)
+        learned = learn_call(self.schema.call(name), evidence, self.schema, self.drafts)
         self.known[name] = (own, learned)
         return learned
 
@@ -289,18 +303,45 @@ class _Mind:
         """Relearn every call from everything seen."""
         self.world, self.learned = self._learn_all()
 
+    def settle(self) -> None:
+        """Learn for good what is still a draft. While it explores a draft will do, since the next
+        try can change it again."""
+        self.drafts = False
+        for name in [name for name, ld in self.learned.items() if ld.rough]:
+            del self.known[name]
+            self.relearn(name)
+
     # ------------------------------------------------------------ the system
 
     def read_start(self) -> None:
+        try:
+            self._read_start()
+        except BudgetSpent:
+            raise TooFew(f"{self.max_calls} calls are too few to read the app's start; "
+                         "allow more with --max-calls") from None
+        self.start_read = True
+
+    def _read_start(self) -> None:
         self.io.reset()
         state: State = {r.name: {} for r in self.schema.records}
         self.start = state
         for r in self.schema.records:
-            for rid in self.io.list(r.name):
+            try:
+                ids = self.io.list(r.name)
+            except Refused as e:
+                if any(recs for typ, recs in state.items() if typ != "user"):  # users can come from the tokens
+                    e.only = r.name
+                raise
+            for rid in ids:
                 rec = self.io.read((r.name, rid))
                 if rec is not None:
                     state[r.name][rid] = rec
         self.say(f"Read the start: {sum(len(v) for v in state.values())} records.")
+        if missing := [f"{typ}.{name}" for typ, name in self.io.missing_fields()]:
+            many = len(missing) > 1
+            named = " and ".join([", ".join(missing[:-1])] * many + missing[-1:])
+            self.say(f"No answer has {named}, so FlintAM reads {'them' if many else 'it'} as empty. "
+                     f"Check the name{'s' if many else ''} in schema.flint.")
 
     def _read_back(self, call: Call, before: State, out: Outcome):
         """Read the argument records, the records one reference away and the
@@ -891,15 +932,15 @@ class _Mind:
             self.relearn(name)
 
     def _unless_overloaded(self, call: Call, out: Outcome) -> None:
-        """For a goal, a call that says "try again later" for the first time says nothing about
-        the system's rules yet. The second time, it means it."""
+        """For a goal, or a remembered try, a call that says "try again later" for the first time
+        says nothing about the system's rules yet. The second time, it means it."""
         if out.code in LATER and self.answered is not None and (call.name, out.code) not in self.answered:
             self.answered.add((call.name, out.code))
             raise Overloaded(f"{call.name} answered {out.code}, which it never did before")
 
     def drop_unfinished(self) -> None:
         """Forget a call that was stopped before what it did was read back."""
-        if not self.tries:
+        if len(self.tries) <= self.recalled_tries:
             return
         last = self.tries[-1]
         whole = sum(t.try_n == last.n for t in self.transitions)
@@ -1080,6 +1121,16 @@ class _Mind:
         self.hindsight()
         self.say(f"Recalled {self.recalled} calls in {self.recalled_tries} tries from memory.")
 
+    def still_there(self, was: State) -> None:
+        """Raise NothingThere when none of the records it remembers from the start is there any
+        more, nor any other of their types: more likely the app hasn't got its data back yet than
+        that it was emptied. Its users don't count, since they can be known from its tokens alone."""
+        types = [typ for typ, recs in was.items() if recs]
+        types = [typ for typ in types if typ != "user"] or types
+        if types and not any(self.start.get(typ) for typ in types):
+            self.start_read = False
+            raise NothingThere("it shows none of the records that FlintAM remembers")
+
     def check(self, share: int) -> None:
         """Replay the fewest remembered tries that cover every learned case, until
         `share` calls of the budget. A surprise means the system changed for
@@ -1113,11 +1164,11 @@ class _Mind:
             self.checked += 1
             watch = self.expects if n in broke else ()
             found = len(self.found)
-            tr, ok = self.run_try(list(self.tries[n - 1].calls), watch=watch, whole=n in pairs or n in self.doubted)
+            tr, ok = self._make_again(n, watch, n in pairs or n in self.doubted)
             if n in broke and len(self.found) > found:
                 continue  # it breaks an expect again, as remembered
             if n in broke and ok:  # the expect it broke holds now
-                name = broke[n]
+                name = broke.pop(n)
                 self.changed.add(name)
                 self.say(f"{name} no longer breaks the expect FlintAM remembered.")
                 continue
@@ -1132,6 +1183,15 @@ class _Mind:
         self.check_calls = self.io.used
         self.say(f"Checked {self.checked} remembered tries in {self.io.used} calls"
                  + (f"; changed: {', '.join(sorted(self.changed))}." if self.changed else "; nothing changed."))
+
+    def _make_again(self, n: int, watch: tuple[Expect, ...], whole: bool) -> tuple[Try, bool]:
+        """Make a remembered try, and once more when a call only says "try again later"."""
+        while True:
+            try:
+                return self.run_try(list(self.tries[n - 1].calls), watch=watch, whole=whole)
+            except Overloaded as e:
+                self.drop_unfinished()
+                self.say(f"{e}, so FlintAM makes try {n} again.")
 
     def _other_than(self, old: int, new: int) -> str | None:
         """The first call of a replayed try that didn't go as remembered, or
@@ -1350,9 +1410,23 @@ class _Mind:
                     found = self.flagged.get((sig.name, case), self.io.calls_made) \
                         if kind == "exception" else at
                     out.append(Surprise(kind, sig.name, text, first.try_n if first else 0, at, found))
+            out += self._unforeseen_crashes(sig.name)
         return out + self.orders() + self.found
 
+    def _unforeseen_crashes(self, name: str) -> list[Surprise]:
+        """Those of this call that have no case, as one by chance: one line for each two codes."""
+        seen: dict[tuple[int, int], list[Transition]] = {}
+        for k, t in enumerate(self.transitions):
+            if t.call.name == name and t.code >= 500 and k not in self.cut:
+                foreseen = step(self.world, t.before, t.call)[0].code
+                if foreseen != t.code:
+                    seen.setdefault((t.code, foreseen), []).append(t)
+        return [Surprise("crash", name, f"{name}: answered {code} where the rules say {foreseen} "
+                         f"({len(ts)} call{'s' * (len(ts) != 1)})", ts[0].try_n, ts[0].at_call, ts[0].at_call)
+                for (code, foreseen), ts in seen.items()]
+
     def result(self, budget_spent: bool, stopped: str | None = None) -> LearnResult:
+        self.settle()
         dropped = []
         for item in self.passed_over() + self.dropped:
             if item not in dropped:
@@ -1393,9 +1467,9 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
 
     When the system fails (an AdapterError: no answer, or an answer the
     adapter can't use), the run ends there and the result keeps what was
-    learned so far, with `stopped` saying why. With `keep_stopped`, so does a
-    run somebody stops with Ctrl-C, once it has made a try."""
-    mind = _Mind(adapter, schema, expects, seed, max_calls, say, trace, only, keep)
+    learned so far, with `stopped` saying why, and `unread` when it failed before
+    its whole start was read. With `keep_stopped`, so does a run somebody stops with Ctrl-C."""
+    mind = _Mind(adapter, schema, expects, seed, max_calls, say, trace, only, keep, drafts=True)
     mind.watch = watch
     if library:
         from flint.records.shapes import fit
@@ -1406,17 +1480,22 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
     mind.io.max_calls = invent_cap
     spent = False
     stopped: str | None = None
+    unread: AdapterError | None = None
     try:
         try:
             if memory is not None:
                 mind.recall(memory)
             mind.read_start()
             if memory is not None:
+                mind.still_there(memory.start)
+                mind.answered = {(t.call.name, t.code) for t in mind.transitions}
                 try:
                     mind.check(int(max_calls * CHECK_SHARE))
                 except BudgetSpent:
                     say("The check was cut short: the budget ran out.")
                     raise
+                finally:
+                    mind.answered = None
             spent = mind.explore(int(max_calls * LEARN_SHARE))
         except BudgetSpent:
             spent = True
@@ -1460,14 +1539,18 @@ def learn(adapter: Adapter, schema: Schema, expects: tuple[Expect, ...] = (), se
                 say(f"Budget of {max_calls} calls spent.")
             mind.hindsight()
     except AdapterError as e:
-        stopped = str(e)
+        stopped, unread = str(e), None if mind.start_read else e
         say(f"Stopped early: {stopped}.")
         mind.hindsight()
+        mind.note_broken()  # also those it remembers and didn't get to check
     except KeyboardInterrupt:
-        mind.drop_unfinished()
-        if not keep_stopped or len(mind.tries) == mind.recalled_tries:
+        if not keep_stopped:
             raise
-        stopped = "you stopped it"
-        say("Stopping: keeping what was learned.")
-        mind.hindsight()
-    return mind.result(spent, stopped)
+        mind.drop_unfinished()
+        stopped = BY_HAND
+        if mind.start_read and len(mind.transitions) > mind.recalled:
+            say("Stopping: keeping what was learned.")
+            mind.hindsight()
+        else:
+            mind.recalled = len(mind.transitions)  # whatever it holds comes from its memory
+    return replace(mind.result(spent, stopped), unread=unread)

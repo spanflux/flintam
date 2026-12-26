@@ -60,16 +60,358 @@ def test_cli_learn_stopped_by_the_service_still_writes_files(served, tmp_path, c
     assert (folder / "behaviour.evidence.jsonl").is_file()
 
 
+@pytest.fixture
+def moody(served, tmp_path, monkeypatch, capsys):
+    """A service that refuses every third restock by staff, and shows no reason."""
+    running, turns = served(), itertools.count(1)
+    answers = running.shop.dispatch
+
+    def dispatch(method, path, headers, raw):
+        if path.endswith("/restock") and headers.get("X-User") == "2" and next(turns) % 3 == 0:
+            return 409, {"error": "not now"}
+        return answers(method, path, headers, raw)
+    monkeypatch.setattr(running.shop, "dispatch", dispatch)
+    folder = service_folder(tmp_path, running.url)
+    assert main(["learn", str(folder), "--max-calls", "300"]) == 0
+    return folder, capsys.readouterr().out
+
+
+def test_cli_learn_says_what_its_rules_dont_explain(moody):
+    folder, out = moody
+    [n] = re.findall(r"^Not explained: (\d+) of \d+ restock calls\. behaviour\.flint lists the tries\.$", out, re.M)
+    assert re.search(rf"^  -- not explained by these rules: 409 in (try|tries) [\d, ]+ \({n} calls?\)\. "
+                     r"Rerun: flint replay \d+$", (folder / "behaviour.flint").read_text(), re.M)
+    assert not WORDS.search(out)
+
+
+def test_cli_what_if_says_which_of_its_rules_are_wrong(moody, monkeypatch, capsys):
+    folder, learned = moody
+    monkeypatch.chdir(folder)
+    wrong = re.search(r"^Not explained: (\d+ of \d+ restock calls)\. ", learned, re.M)[1]
+    caution = f"The rules don't explain {wrong}, so what follows may be wrong about them."
+    assert main(["what-if", "restock: case n >= 3 -> 409"]) == 0
+    first, rest = capsys.readouterr().out.split("\n", 1)
+    assert "added as a new first case of restock" in first and rest.startswith(f"{caution}\nWith this change, ")
+    assert main(["what-if", "restock: else -> 200, p.stock += n"]) == 0
+    assert "don't explain" not in capsys.readouterr().out  # those are the rules it has
+    assert main(["what-if", "ship: case o.status = paid -> 409"]) == 0
+    assert "don't explain" not in capsys.readouterr().out  # this is about other calls
+
+
 def test_cli_learn_with_nothing_listening_writes_nothing(tmp_path, capsys):
     folder = service_folder(tmp_path, "http://127.0.0.1:9")
     (folder / "behaviour.flint").write_text("kept")
-    assert main(["learn", str(folder), "--max-calls", "50", "--local"]) == 1
+    assert main(["learn", str(folder), "--max-calls", "50", "--local"]) == 2
     out = capsys.readouterr().out
     assert "Nothing answered at http://127.0.0.1:9. Start the service first, then run this again." in out
     assert "behaviour.flint was not changed." in out
     assert "Learned" not in out
     assert (folder / "behaviour.flint").read_text() == "kept"
     assert not (folder / "behaviour.evidence.jsonl").exists()
+
+
+def _files(folder):
+    return (folder / "behaviour.flint").read_text(), (folder / "behaviour.evidence.jsonl").read_text()
+
+
+def _goes_down(running, _):
+    running.close()
+
+
+def _wont_reset(running, monkeypatch):
+    running.shop.fail_after = 0
+
+
+def _resets_and_wont_be_read(running, monkeypatch):
+    monkeypatch.setattr(running.shop, "forbidden", {"/products"})
+
+
+def _shows_all_but_one(running, monkeypatch):
+    dispatch = running.shop.dispatch
+    monkeypatch.setattr(running.shop, "dispatch", lambda method, path, *rest: (500, {"error": "oops"})
+                        if path == "/products/2" else dispatch(method, path, *rest))
+
+
+def _shows_a_page_of_its_own(running, monkeypatch):
+    monkeypatch.setattr(running.shop, "dispatch", lambda *_: (200, "<!doctype html><title>Welcome</title>"))
+
+
+def _starts_empty(running, monkeypatch):
+    reset = running.shop.reset
+
+    def nothing_seeded_yet():
+        reset()
+        running.shop.state = {"user": {}, "product": {}, "order": {}}
+    monkeypatch.setattr(running.shop, "reset", nothing_seeded_yet)
+
+
+def _takes_no_call(running, monkeypatch):
+    from flint.adapters.base import NoAnswer
+    from flint.adapters.http import HttpAdapter
+
+    def gone(self, c):
+        raise NoAnswer("no answer")
+    monkeypatch.setattr(HttpAdapter, "call", gone)
+
+
+NOT_LEARNED = [
+    (_goes_down, "Nothing answered at {url}. Start the service first, then run this again."),
+    (_wont_reset, "The start of the app at {url} couldn't be read (reset answered 500)."),
+    (_resets_and_wont_be_read, "The start of the app at {url} couldn't be read (listing product answered 403)."),
+    (_shows_all_but_one, "The start of the app at {url} couldn't be read (reading product 2 answered 500)."),
+    (_shows_a_page_of_its_own, "The start of the app at {url} couldn't be read (listing user answered 200, but not in JSON). "
+                               "Another app may be answering at the address in flint.toml."),
+    (_starts_empty, "The start of the app at {url} couldn't be read (it shows none of the records that FlintAM "
+                    "remembers). If that is right, flint learn --fresh starts over."),
+    (_takes_no_call, "The app at {url} stopped answering before FlintAM could try anything (no answer)."),
+]
+
+
+@pytest.mark.parametrize("breaks, says", NOT_LEARNED)
+def test_a_lesson_that_cant_begin_leaves_the_memory_as_it_was(learned_service, monkeypatch, capsys, breaks, says):
+    running, folder, _ = learned_service
+    before = _files(folder)
+    monkeypatch.setattr("flint.hosted.sync.connect", lambda name, fp: SimpleNamespace(latest=lambda: None))
+    monkeypatch.setattr("flint.hosted.sync.push", lambda *a: pytest.fail("sent"))
+    monkeypatch.chdir(folder)
+    breaks(running, monkeypatch)
+    assert main(["learn", str(folder), "--max-calls", "300"]) == 2
+    out = capsys.readouterr().out
+    assert out.endswith(f"\n{says.format(url=running.url)} behaviour.flint was not changed.\n")
+    assert "Learned" not in out and not WORDS.search(out)
+    assert _files(folder) == before
+
+
+@pytest.mark.parametrize("breaks", [_goes_down, _resets_and_wont_be_read, _shows_a_page_of_its_own, _takes_no_call])
+def test_a_first_lesson_that_cant_begin_writes_nothing(served, tmp_path, monkeypatch, capsys, breaks):
+    running = served()
+    folder = service_folder(tmp_path, running.url)
+    breaks(running, monkeypatch)
+    assert main(["learn", str(folder), "--max-calls", "300"]) == 2
+    assert capsys.readouterr().out.endswith(" Nothing was written.\n")
+    assert sorted(p.name for p in folder.iterdir()) == ["flint.toml", "schema.flint"]
+
+
+def test_a_budget_too_small_to_read_the_start_leaves_the_memory_as_it_was(learned_service, capsys):
+    running, folder, _ = learned_service
+    before = _files(folder)
+    assert main(["learn", str(folder), "--max-calls", "5"]) == 2
+    assert capsys.readouterr().err == ("flint: 5 calls are too few to read the app's start; "
+                                       "allow more with --max-calls\n")
+    assert _files(folder) == before
+
+
+def test_a_diff_with_too_few_calls_to_learn_again_still_says_what_changed(learned_service, monkeypatch, capsys):
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    before, summary = _files(folder), folder / "summary.md"
+    assert main(["diff", "--max-calls", "5"]) == 0  # nothing to learn again
+    assert "the rules stand" in capsys.readouterr().out
+    running.shop.world = parse((TINY / "true.flint").read_text().replace(*WIDENED_CANCEL))
+    said = "No rules compared: 5 calls are too few to read the app's start; allow more with --max-calls."
+    for accept in ([], ["--accept"]):
+        assert main(["diff", "--max-calls", "5", "--summary", str(summary), *accept]) == 1
+        out = capsys.readouterr().out
+        assert re.search(r"^\d+ of \d+ recorded tries no longer match \(tries \d+", out) and f"\n{said}\n" in out
+        assert re.search(r"^(Changed records:|See how: flint replay \d+)", out, re.M)
+        assert "do the same" not in out and "Run flint diff --accept" not in out
+        assert out.endswith("\nbehaviour.flint was not rewritten.\n") == bool(accept)
+        assert said in summary.read_text() and "no longer match" in summary.read_text()
+        summary.unlink()
+    assert _files(folder) == before
+
+
+def test_accepting_what_changed_writes_nothing_when_the_start_cant_be_read(learned_service, monkeypatch, capsys):
+    import flint.tool.commands as commands
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    running.shop.world = parse((TINY / "true.flint").read_text().replace(*WIDENED_CANCEL))
+    before, real = _files(folder), commands.learn
+
+    def goes_away(*a, **k):
+        _resets_and_wont_be_read(running, monkeypatch)
+        return real(*a, **k)
+    monkeypatch.setattr(commands, "learn", goes_away)
+    assert main(["diff", "--accept"]) == 2
+    assert "couldn't be read (listing product answered 403). behaviour.flint was not changed.\n" in capsys.readouterr().out
+    assert _files(folder) == before
+
+
+def _row(monkeypatch, running, change):
+    """Every row the app shows goes through `change` first."""
+    row = running.shop.row
+    monkeypatch.setattr(running.shop, "row", lambda kind, rid: change(kind, row(kind, rid)))
+
+
+@pytest.mark.parametrize("change, says", [
+    (lambda kind, row: {"cost" if k == "price" else k: v for k, v in row.items()},
+     "No answer has product.price, so FlintAM reads it as empty. Check the name in schema.flint."),
+    (lambda kind, row: {"id": row["id"]} if kind == "product" else row,
+     "No answer has product.stock and product.price, so FlintAM reads them as empty. "
+     "Check the names in schema.flint."),
+    (lambda kind, row: {**row, "price": None} if kind == "product" else row, None),  # there, and empty
+    (lambda kind, row: {k: v for k, v in row.items() if (k, row["id"]) != ("price", 1)}, None),  # only one has it
+])
+def test_a_field_that_no_answer_has_is_said_once(served, tmp_path, monkeypatch, capsys, change, says):
+    running = served()
+    _row(monkeypatch, running, change)
+    folder = service_folder(tmp_path, running.url)
+    assert main(["learn", str(folder), "--max-calls", "40"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("No answer has") == (says is not None)
+    if says:
+        assert f"Read the start: 4 records.\n{says}\n" in out and not WORDS.search(out)
+    assert main(["goal", "product 1: stock = 3", "--config", str(folder)]) in (0, 1, 2)
+    assert capsys.readouterr().out.count("No answer has") == (says is not None)
+
+
+def test_the_rerun_line_of_the_rules_file_works_as_it_stands(learned_service, monkeypatch, capsys):
+    _, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    rerun = re.search(r"Rerun: flint (learn .*)", (folder / "behaviour.flint").read_text())[1]
+    assert main([*rerun.split(), "--max-calls", "60"]) == 0
+    out = capsys.readouterr().out
+    assert "Recalled" in out and "Rules: behaviour.flint\n" in out
+
+
+def test_the_commands_it_prints_work_from_where_you_are(served, tmp_path, monkeypatch, capsys):
+    """A first lesson makes a folder beside you, and you are not in it."""
+    running = served()
+    true = (TINY / "true.flint").read_text()
+    running.shop.world = parse(true.replace("call pay(order o) as user u\n",
+                                            "call pay(order o) as user u\n  case o.status = paid -> 500\n"))
+    folder = service_folder(tmp_path, running.url)
+    monkeypatch.chdir(tmp_path)
+
+    def printed(argv, code) -> list[str]:
+        assert main(argv) == code
+        return re.findall(r"flint ((?:replay|diff)(?: --?[a-z]+(?: svc)?| \d+)*)", capsys.readouterr().out)
+    [crash] = printed(["learn", "svc", "--max-calls", "300"], 0)
+    assert re.fullmatch(r"replay \d+ --config svc", crash) and main(crash.split()) == 0
+    running.shop.world = parse(true)
+    summary = tmp_path / "summary.md"
+    shown = printed(["diff", "--config", "svc", "--summary", str(summary)], 1)
+    in_summary = re.findall(r"`flint ([^`]+)`", summary.read_text())
+    assert crash in shown and shown[-1] == in_summary[-1] == "diff --config svc --accept"
+    for command in {*shown[:-1], *in_summary[:-1]}:
+        assert re.fullmatch(r"replay \d+ --config svc", command) and main(command.split()) == 1
+    assert main(shown[-1].split()) == 0
+    # in the folder itself nothing has to be named
+    capsys.readouterr()
+    running.shop.world = parse(true.replace(*WIDENED_CANCEL))
+    monkeypatch.chdir(folder)
+    assert all("--config" not in command for command in printed(["diff"], 1))
+
+
+@pytest.mark.parametrize("argv", [["learn"], ["learn", "--fresh"]])
+def test_learning_nothing_says_what_to_give_it(tmp_path, monkeypatch, capsys, argv):
+    monkeypatch.chdir(tmp_path)
+    assert main(argv) == 2
+    assert capsys.readouterr().err == ("flint: there is no flint.toml in this folder. Give flint learn a folder that has "
+                                       "one, an address such as http://localhost:3000, or a game such as balloons\n")
+
+
+def test_what_to_learn_first_is_named_from_where_you_are(served, tmp_path, monkeypatch, capsys):
+    service_folder(tmp_path, served().url)
+    monkeypatch.chdir(tmp_path)
+    for argv in (["why", "1"], ["replay"], ["diff"], ["what-if", "x"], ["goal", "order 1: status = paid"]):
+        assert main([*argv, "--config", "svc"]) == 2
+        assert capsys.readouterr().err.endswith(" in svc; run flint learn svc first\n")
+    monkeypatch.chdir("svc")
+    assert main(["why", "1"]) == 2
+    assert capsys.readouterr().err.endswith("; run flint learn first\n")
+
+
+@pytest.mark.parametrize("argv", [["replay", "1"], ["why", "1"], ["diff"], ["goal", "order 1: status = paid"]])
+def test_away_from_the_folder_it_says_how_to_name_it(tmp_path, monkeypatch, capsys, argv):
+    monkeypatch.chdir(tmp_path)
+    assert main(argv) == 2
+    assert capsys.readouterr().err == ("flint: there is no flint.toml in this folder. Go to the folder that has it, "
+                                       "or name that with --config\n")
+
+
+def _another_app(running, monkeypatch):
+    """Its reset works, as one made with a command would, and it has none of the lists."""
+    dispatch = running.shop.dispatch
+    monkeypatch.setattr(running.shop, "dispatch", lambda method, path, *rest: dispatch(method, path, *rest)
+                        if "reset" in path else (404, {"error": "not found"}))
+
+
+def _another_app_without_a_reset(running, monkeypatch):
+    monkeypatch.setattr(running.shop, "dispatch", lambda *_: (404, {"error": "not found"}))
+
+
+IS_IT = " Is it running?"
+IS_IT_THAT_ONE = " Another app may be answering at the address in flint.toml."
+
+
+@pytest.mark.parametrize("breaks, asks", [(_goes_down, IS_IT), (_another_app_without_a_reset, IS_IT_THAT_ONE),
+                                          (_wont_reset, "")])
+def test_when_the_app_isnt_there_every_command_asks_the_same(learned_service, monkeypatch, capsys, breaks, asks):
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    breaks(running, monkeypatch)
+    for argv in (["why", "1"], ["replay"], ["replay", "1"], ["diff", "--summary", str(folder / "out.md")],
+                 ["goal", "product 2: stock = 5"]):
+        assert main(argv) == 2, argv
+        said = "".join(capsys.readouterr())
+        assert said.endswith(f"{asks}\n"), argv
+        assert [q for q in (IS_IT, IS_IT_THAT_ONE) if q in said] == [asks] * bool(asks), argv
+    assert asks in (folder / "out.md").read_text()
+
+
+def test_another_app_that_resets_too_is_noticed_at_its_first_list(learned_service, monkeypatch, capsys):
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    before = _files(folder)
+    _another_app(running, monkeypatch)
+    for argv in (["learn"], ["goal", "product 2: stock = 5"]):
+        assert main(argv) == 2
+        said = "".join(capsys.readouterr())
+        assert f"couldn't be read (listing user answered 404).{IS_IT_THAT_ONE}" in said and IS_IT not in said
+    assert _files(folder) == before
+
+
+def test_a_list_that_isnt_there_is_not_another_app(learned_service, monkeypatch, capsys):
+    """The lists before it were read, so the address is right."""
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    dispatch, before = running.shop.dispatch, _files(folder)
+    monkeypatch.setattr(running.shop, "dispatch", lambda method, path, *rest: (404, {"error": "not found"})
+                        if (method, path) == ("GET", "/orders") else dispatch(method, path, *rest))
+    for argv in (["learn"], ["goal", "product 2: stock = 5"]):
+        assert main(argv) == 2
+        said = "".join(capsys.readouterr())
+        assert "(listing order answered 404). Other records could be read, so check [records.order] in flint.toml." in said
+        assert IS_IT not in said and IS_IT_THAT_ONE not in said
+    assert _files(folder) == before
+
+
+def test_a_diff_that_cant_learn_again_asks_too(learned_service, monkeypatch, capsys):
+    import flint.tool.diff as diffing
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    running.shop.world = parse((TINY / "true.flint").read_text().replace(*WIDENED_CANCEL))
+    real = diffing.learn
+
+    def replaced_by_another(*a, **k):
+        _another_app(running, monkeypatch)
+        return real(*a, **k)
+    monkeypatch.setattr(diffing, "learn", replaced_by_another)
+    assert main(["diff", "--summary", str(folder / "out.md")]) == 2
+    assert f"no rules compared.{IS_IT_THAT_ONE}\n" in capsys.readouterr().out
+    assert f"No rules were compared.{IS_IT_THAT_ONE}\n" in (folder / "out.md").read_text()
+
+
+def test_why_counts_a_single_call_as_one(learned_service, monkeypatch, capsys):
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    calls = folder / "calls.json"
+    alone = {"name": "restock", "args": {"p": 1, "n": 1}, "caller": 1}
+    for before, said in (([], "It takes only this call: "), ([{**alone, "caller": 2}], "Shortened from 2 to 1 call: ")):
+        calls.write_text(json.dumps([*before, alone]))
+        assert main(["why", "--calls", str(calls), "--expect", "403"]) == 0
+        assert f"\n{said}restock(p=1, n=1) as user#1\n" in capsys.readouterr().out
 
 
 def test_cli_learn_game_still_works(capsys, tmp_path):
@@ -254,6 +596,43 @@ def test_cli_why_and_what_if(learned_service, monkeypatch, capsys, tmp_path):
     assert main(["what-if", "--depth", "2", block]) == 0
     out = capsys.readouterr().out
     assert "No difference" in out and "new first case" not in out
+
+
+def test_cli_why_doesnt_explain_what_the_rules_get_wrong(learned_service, monkeypatch, capsys, tmp_path):
+    running, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    running.shop.world = parse((TINY / "true.flint").read_text().replace(*WIDENED_CANCEL))
+    calls = [{"name": "create_order", "args": {"p": 1, "qty": 1, "coupon": False}, "caller": 1},
+             {"name": "pay", "args": {"o": 1}, "caller": 1}, {"name": "ship", "args": {"o": 1}, "caller": 2},
+             {"name": "cancel", "args": {"o": 1}, "caller": 1}]
+    (tmp_path / "calls.json").write_text(json.dumps(calls))
+    assert main(["why", "--calls", str(tmp_path / "calls.json"), "--expect", "200"]) == 1
+    out = capsys.readouterr().out
+    assert out.splitlines()[2:] == [
+        "The rules get this wrong: they say 409, by cancel: else -> 409",
+        "FlintAM doesn't know yet why it answered 200. Another flint learn may find out."]
+
+
+def test_cli_why_names_what_the_rules_miss_in_a_recorded_try(learned_service, monkeypatch, capsys):
+    """By these rules nothing goes back on the shelf when a paid or an unpaid order is cancelled."""
+    _, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+    tries = [t for t in read_evidence(folder / "behaviour.evidence.jsonl")
+             if [c.name for c, o in zip(t.calls, t.outcomes) if o.code == 200].count("cancel") == 1]
+    last = next(t.n for t in tries if t.calls[-1].name == "cancel" and t.outcomes[-1].code == 200)
+    amid = next(t.n for t in tries if t.calls[-1].name != "cancel")
+
+    def note(n):
+        assert main(["why", str(n)]) == 0
+        return [line for line in capsys.readouterr().out.splitlines() if "don't explain" in line]
+    assert note(last) == note(amid) == []
+    rules = folder / "behaviour.flint"
+    wrong = rules.read_text().replace(", o.product.stock += o.items\n", "\n")
+    assert wrong != rules.read_text()
+    rules.write_text(wrong)
+    for n in (last, amid):
+        k = next(k for t in tries if t.n == n for k, c in enumerate(t.calls, 1) if c.name == "cancel")
+        assert note(n) == [f"The rules don't explain all of try {n}: call {k} (cancel) answered 200 with other changes."]
 
 
 OPENAPI = {
@@ -566,6 +945,38 @@ def test_cli_learn_stopped_by_hand_still_writes_files(served, tmp_path, capsys, 
     assert "Recalled 30 calls" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("again", [False, True])
+def test_a_lesson_stopped_by_hand_before_it_saw_anything_says_so(served, tmp_path, monkeypatch, capsys, again):
+    from flint.adapters.http import HttpAdapter
+    folder = service_folder(tmp_path, served().url)
+    if again:
+        assert main(["learn", str(folder), "--max-calls", "150", "--local"]) == 0
+        capsys.readouterr()
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+
+    def stops(self, *_):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(HttpAdapter, "list", stops)
+    assert main(["learn", str(folder), "--max-calls", "150", "--local"]) == 2
+    out = capsys.readouterr().out
+    assert out.endswith("\nYou stopped it before FlintAM tried anything new. "
+                        + ("behaviour.flint was not changed.\n" if again else "Nothing was written.\n"))
+    assert "stopped answering" not in out and "Keeping" not in out and "keeping" not in out
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+
+
+@pytest.mark.parametrize("argv", [["replay"], ["diff"], ["why", "1"]])
+def test_a_command_stopped_by_hand_ends_with_one_line(learned_service, monkeypatch, capsys, argv):
+    _, folder, _ = learned_service
+    monkeypatch.chdir(folder)
+
+    def stops(self, *_):
+        raise KeyboardInterrupt
+    monkeypatch.setattr("flint.adapters.http.HttpAdapter.reset", stops)
+    assert main(argv) == 130
+    assert capsys.readouterr().err == "flint: you stopped it\n"
+
+
 def cancel_keeps_the_stock():
     """The tiny shop, with the same answers, but cancel doesn't put the stock back."""
     true = (TINY / "true.flint").read_text()
@@ -683,7 +1094,7 @@ def test_cli_replay_of_one_try_leaves_out_what_diff_leaves_out(learned_service, 
 ])
 def test_the_way_out_is_told_when_a_field_changed(change, said):
     world = parse((TINY / "true.flint").read_text())
-    r = DiffResult(False, [], world, [1], SimpleNamespace(stopped=None), [("pay", change, 1)], compared=9)
+    r = DiffResult(False, [], world, [1], SimpleNamespace(stopped=None, unread=None), [("pay", change, 1)], compared=9)
     assert (WAY_OUT in diff_markdown(r, 9)) is said
     r.learned.stopped = "no answer"
     assert WAY_OUT not in diff_markdown(r, 9)
@@ -691,7 +1102,7 @@ def test_the_way_out_is_told_when_a_field_changed(change, said):
 
 def test_the_rules_are_not_said_to_do_the_same_in_what_was_left_out():
     world = parse((TINY / "true.flint").read_text())
-    r = DiffResult(False, [], world, [1], SimpleNamespace(stopped=None), moving=[("product", "price", ANY)], compared=9)
+    r = DiffResult(False, [], world, [1], SimpleNamespace(stopped=None, unread=None), moving=[("product", "price", ANY)], compared=9)
     assert "Apart from what was not compared, the relearned rules do the same as the committed ones; " \
            "only what was recorded differs." in diff_markdown(r, 9)
 

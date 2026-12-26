@@ -1,5 +1,6 @@
 import copy
 import itertools
+from dataclasses import replace
 from pathlib import Path
 
 from flint.adapters.memory import MemoryAdapter
@@ -279,24 +280,173 @@ def test_learns_delete():
     assert learned.rules.cases[0].code == 200
 
 
-def test_outcomes_no_test_can_tell_apart_are_folded():
-    world = parse(NOTES)
-    st = {"user": {1: {"role": "a"}}, "note": {}}
-    t = observe(world, st, Call("ping", (), caller=1))
-    flaky = Transition(t.call, t.before, 500, t.after, t.touched, 0, 1)
-    learned = learn_call(world.schema.call("ping"), [t, t, flaky], world.schema)
-    # the else is the only failing group; the 200s can't be told apart from it
-    assert [c.code for c in learned.rules.cases] == [500]
-    assert learned.support == {0: [2]} and learned.crashes == [0]
+def test_a_number_that_became_the_amount_given_was_set_to_it():
+    """What was 120 and is 200 after a call that got 200 went up by 80 too, but nothing says 80."""
+    world = parse("""world claims
+record user
+  role {employee}
+record claim
+  amount int
+call change(claim c, int n) as user u
+  else -> 200, c.amount = n
+call add(claim c, int n) as user u
+  else -> 200, c.amount += n
+call discount(claim c, int n) as user u
+  else -> 200, c.amount -= 5
+""")
+
+    def learned(name, amount, n):
+        state = {"user": {1: {"role": "employee"}}, "claim": {1: {"amount": amount}}}
+        t = observe(world, state, Call(name, (("c", 1), ("n", n)), caller=1))
+        return told(learn_call(world.schema.call(name), [t], world.schema))
+    assert learned("change", 120, 200) == learned("change", 120, 119) == ["else -> 200, c.amount = n"]
+    assert learned("add", 120, 200) == learned("add", 0, 200) == ["else -> 200, c.amount += n"]
+    assert learned("discount", 120, 200) == ["else -> 200, c.amount -= 5"]
 
 
-def test_a_call_that_also_crashes_is_not_learned_as_always_working():
-    """Refused, working and crashing on the same state: working explains the most calls,
-    but the rules must not say so over a crash."""
+def pinged(*codes):
+    """One call, made again and again in the same situation, and what it answered."""
     world = parse(NOTES)
     t = observe(world, {"user": {1: {"role": "a"}}, "note": {}}, Call("ping", (), caller=1))
-    def got(code, n):
-        return Transition(t.call, t.before, code, t.after, t.touched, 0, n)
-    ts = [got(code, n) for n, code in enumerate((422, 422, 200, 200, 200, 500))]
-    learned = learn_call(world.schema.call("ping"), ts, world.schema)
-    assert [c.code for c in learned.rules.cases] == [422]
+    return world.schema, [Transition(t.call, t.before, code, t.after, t.touched, 0, n) for n, code in enumerate(codes)]
+
+
+def test_a_crash_that_nothing_tells_apart_is_left_over_where_most_calls_worked():
+    """An app can crash once by chance. The rules say what most of the calls did."""
+    schema, ts = pinged(200, 200, 500)
+    learned = learn_call(schema.call("ping"), ts, schema)
+    assert told(learned) == ["else -> 200"] and learned.crashes == []
+    assert left_over(learned, ts) == [2]
+    schema, ts = pinged(422, 422, 200, 200, 200, 500)
+    learned = learn_call(schema.call("ping"), ts, schema)
+    assert told(learned) == ["else -> 200"] and left_over(learned, ts) == [0, 1, 5]
+
+
+def test_a_call_that_crashes_as_often_as_it_works_is_learned_as_crashing():
+    schema, ts = pinged(200, 500)
+    learned = learn_call(schema.call("ping"), ts, schema)
+    assert told(learned) == ["else -> 500"] and learned.crashes == [0]
+
+
+LOANS = """world loans
+record user
+  role {reader, librarian}
+record loan
+  status   {open, returned}
+  place    {out, desk, shelf, lost}
+  renewals int
+  kept_for -> user
+  reader   -> user
+call renew(loan l) as user u
+  case l.reader != u          -> 403
+  case l.status != open       -> 409
+  case l.kept_for is not none -> 409
+  case l.renewals >= 2        -> 409
+  else                        -> 200, l.renewals += 1
+"""
+# status, place, renewals, kept for, who asks: every loan is the one of reader 1
+RENEWED = [("open", "out", 0, None, 1), ("open", "out", 1, None, 1), ("open", "out", 2, None, 1),
+           ("open", "out", 0, 1, 1), ("open", "out", 0, 2, 1), ("returned", "lost", 0, None, 1),
+           ("returned", "shelf", 0, None, 1), ("returned", "desk", 1, 1, 1),
+           ("open", "out", 0, None, 2), ("open", "out", 0, 1, 2), ("returned", "out", 0, None, 2),
+           ("returned", "shelf", 0, None, 2), ("open", "shelf", 0, 1, 2), ("open", "shelf", 1, 1, 2)]
+# what explains them all
+ALL_RENEWED = ["case l.status = returned and l.reader = u -> 409",
+               "case l.reader = u and l.kept_for is none and l.renewals < 2 -> 200, l.renewals += 1",
+               "case l.reader = u -> 409",
+               "else -> 403"]
+
+
+def loans(rows=RENEWED):
+    return {"user": {1: {"role": "reader"}, 2: {"role": "reader"}},
+            "loan": {n: {"status": status, "place": place, "renewals": done, "kept_for": kept, "reader": 1}
+                     for n, (status, place, done, kept, _) in enumerate(rows, 1)}}
+
+
+def renewals(world, rows=RENEWED):
+    """Each loan is asked for once."""
+    return [observe(world, loans(rows), Call("renew", (("l", n),), caller=row[-1])) for n, row in enumerate(rows, 1)]
+
+
+def told(learned):
+    return [format_case(c) for c in learned.rules.cases]
+
+
+def left_over(learned, ts):
+    """The calls no case was found for."""
+    return sorted(set(range(len(ts))) - {i for behind in learned.support.values() for i in behind})
+
+
+def test_calls_left_over_are_told_again_the_most_common_reason_first():
+    """Refused for three reasons, and it works only when four things are right at once: taking the
+    reasons off one call at a time, the shortest first, leaves three calls that no case explains."""
+    world = parse(LOANS)
+    ts = renewals(world)
+    assert [t.code for t in ts] == [200, 200, 409, 409, 409, 409, 409, 409, 403, 403, 403, 403, 403, 403]
+    learned = learn_call(world.schema.call("renew"), ts, world.schema)
+    assert told(learned) == ALL_RENEWED
+    assert not left_over(learned, ts)
+
+
+def test_one_odd_answer_gets_no_case_of_its_own():
+    """Asked for by somebody else, one loan answered 404 instead of 403. Two more cases could say
+    so, by chance; it is left over instead."""
+    world = parse(LOANS)
+    ts = renewals(world, [("returned", "out", 0, 2, 2), ("returned", "out", 0, 1, 2), ("returned", "shelf", 0, 1, 2),
+                          ("open", "out", 1, None, 2), ("open", "lost", 1, None, 1), ("open", "lost", 0, None, 2),
+                          ("returned", "out", 1, 1, 2)])
+    ts[1] = replace(ts[1], code=404)
+    learned = learn_call(world.schema.call("renew"), ts, world.schema)
+    assert told(learned) == ["case l.reader = u -> 200, l.renewals += 1", "else -> 403"]
+    assert left_over(learned, ts) == [1]
+
+
+def test_a_draft_is_told_once():
+    world = parse(LOANS)
+    renew, ts = world.schema.call("renew"), renewals(world)
+    draft = learn_call(renew, ts, world.schema, draft=True)
+    assert draft.rough and len(left_over(draft, ts)) == 3
+    assert not learn_call(renew, ts, world.schema).rough
+    # one that leaves nothing over is what is learned
+    world = parse(SHOP)
+    cancel, ts = world.schema.call("cancel"), cancel_transitions(world)
+    draft = learn_call(cancel, ts, world.schema, draft=True)
+    assert draft == learn_call(cancel, ts, world.schema) and not draft.rough
+
+
+SHELVES = """world shelves
+record user
+  role {reader, librarian}
+record shelf
+  shut bool
+record book
+  kind  {novel, play, atlas}
+  shelf -> shelf
+call move(book b, shelf s) as user u
+  case b.shelf = s         -> 409
+  case b.kind = atlas      -> 409
+  case s.shut = true       -> 409
+  case b.shelf.shut = true -> 409
+  else                     -> 200, b.shelf = s
+"""
+
+
+def test_a_case_that_can_never_decide_is_left_out():
+    """A novel and a play are refused because the shelf is shut. They were told apart by their kind,
+    but the second case would stand under the same test: its call belongs to the first."""
+    world = parse(SHELVES)
+    # its kind, whether its own shelf is shut and whether the other one is, and where it goes: 1 is its own
+    rows = [("atlas", False, False, 2), ("novel", False, False, 2), ("play", False, False, 1),
+            ("novel", True, True, 1), ("play", False, True, 2), ("play", True, False, 2), ("play", False, False, 2)]
+    ts = [observe(world, {"user": {1: {"role": "reader"}}, "shelf": {1: {"shut": own}, 2: {"shut": other}},
+                          "book": {1: {"kind": kind, "shelf": 1}}}, Call("move", (("b", 1), ("s", to)), caller=1))
+          for kind, own, other, to in rows]
+    learned = learn_call(world.schema.call("move"), ts, world.schema)
+    assert told(learned) == ["case s.shut = true -> 409",
+                             "case b.kind = atlas -> 409",
+                             "case b.shelf.shut = true -> 409",
+                             "case b.shelf = s -> 409",
+                             "else -> 200, b.shelf = s"]
+    assert learned.support == {0: [3, 4], 1: [0], 2: [5], 3: [2], 4: [1, 6]}
+    assert (Test(("b", "shelf"), "=", ("s",)),) not in learned.alternatives[0]  # not of both
+    assert learn_call(world.schema.call("move"), ts, world.schema, draft=True).rough

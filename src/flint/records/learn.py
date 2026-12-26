@@ -24,6 +24,14 @@ ties, and every rule keeps the transitions behind it.
    When a call that worked is folded into a refusal, the list is made again
    with the largest group that worked as the else group and a case for each
    reason to refuse, and kept if fewer transitions are folded and no crash is.
+   When something is still folded, both lists are made once more, splitting
+   where a half separates the most transitions: the shortest conjunction can
+   take them off one at a time until the splits are used up. Such a list is
+   kept if no crash is folded and it needs less for what was seen, counting
+   its cases and the transitions it folds: one odd answer gets no case of its
+   own. A case under one whose tests are all among its own can never decide:
+   it is left out, and its transitions belong to the one above. A draft,
+   which is enough to explore by, goes without both.
 5. Exceptions: a case B is an exception when another case A has the same code
    and effects, B has more tests than A, and B's support is at most a third
    of A's.
@@ -39,7 +47,8 @@ Choices within the method:
 - Groups with the same code and effects need not be told apart, so a case
   only has to exclude transitions with a different outcome.
 - Splitting waits until no remaining group can be separated, and then splits
-  one group (the largest) by the test whose halves separate best.
+  one group (the largest) by the test whose halves separate best: both of
+  them, then with the fewest tests.
 - Calls the engine decides by itself (401 without a known caller, 404 for a
   record argument Flint believes is gone) are left to the engine.
 - Each conjunction evaluated counts one unit in `Effort.cases`.
@@ -50,6 +59,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 from flint.effort import Effort
 from flint.records.engine import holds, step
@@ -92,6 +102,7 @@ class Learned:
     support: dict[int, list[int]]  # case index -> indices of the transitions behind it
     exceptions: list[int]
     crashes: list[int]
+    rough: bool = False  # a draft that may be told better
 
 
 @dataclass
@@ -115,6 +126,15 @@ class _Part:
 
     def outcome(self) -> tuple:
         return (self.code, self.effects())
+
+
+class _Told(NamedTuple):
+    """A decision list: its cases, each with the transitions it tells its group
+    apart from; the group it ends in; the groups no case could be found for."""
+
+    cases: list[tuple[tuple[Test, ...], _Part, int]]
+    rest: _Part
+    lost: list[_Part]
 
 
 class _Call:
@@ -311,8 +331,9 @@ class _Call:
                     break
         return out
 
-    def split(self, part: int, others: int) -> tuple[int, int] | None:
-        """Cut a group in two by the test whose halves separate best."""
+    def split(self, part: int, others: int, biggest: bool = False) -> tuple[int, int] | None:
+        """Cut a group in two by the test whose halves separate best: both of them, then with
+        the fewest tests. With `biggest`, separating the most transitions comes before that."""
         best, best_key = None, None
         for i, t in enumerate(self.candidates(part, others, "split")[:MAX_SPLIT_TESTS]):
             halves = (part & self.mask(t), part & ~self.mask(t))
@@ -320,7 +341,8 @@ class _Call:
             ok = [c for c in conjs if c is not None]
             if not ok:
                 continue
-            key = (-len(ok), sum(len(c) for c in ok) + MAX_TESTS_IN_CASE * (2 - len(ok)), i)
+            most = sum(h.bit_count() for h, c in zip(halves, conjs) if c is not None) if biggest else 0
+            key = (-len(ok), -most, sum(len(c) for c in ok) + MAX_TESTS_IN_CASE * (2 - len(ok)), i)
             if best_key is None or key < best_key:
                 best, best_key = halves, key
         return best
@@ -345,14 +367,29 @@ def _largest(some: list[_Part], parts: list[_Part]) -> _Part:
     return max(some, key=lambda p: (len(p.members), -p.code, -parts.index(p)))
 
 
+def _crashes(parts: list[_Part]) -> bool:
+    return any(p.code >= 500 for p in parts)
+
+
 def _count(parts: list[_Part]) -> int:
     return sum(len(p.members) for p in parts)
 
 
-def _decide(c: _Call, parts: list[_Part], else_part: _Part,
-            max_splits: int = MAX_SPLITS) -> tuple[list, _Part, list[_Part]]:
-    """The decision list that ends in `else_part`: its cases, that part, and
-    the groups no case could be found for."""
+def _cost(told: _Told) -> int:
+    """What a list needs for what was seen: its cases, and the transitions no case explains."""
+    return len(told.cases) + _count(told.lost)
+
+
+def _tell(c: _Call, works: bool = False, biggest: bool = False) -> _Told:
+    """The decision list that ends in the largest group that was refused (the largest of all
+    when there is none); or, with `works`, in the largest that worked."""
+    parts = c.group()
+    some = [p for p in parts if (_works(p) if works else p.code >= 400)] or parts
+    return _decide(c, parts, _largest(some, parts), MAX_REASONS if works else MAX_SPLITS, biggest)
+
+
+def _decide(c: _Call, parts: list[_Part], else_part: _Part, max_splits: int, biggest: bool) -> _Told:
+    """The decision list that ends in `else_part`."""
     pool = []
     for p in parts:
         if p is not else_part and p.outcome() == else_part.outcome():
@@ -361,7 +398,7 @@ def _decide(c: _Call, parts: list[_Part], else_part: _Part,
             pool.append(p)
 
     lost: list[_Part] = []
-    chosen: list[tuple[tuple[Test, ...], _Part, list]] = []
+    chosen: list[tuple[tuple[Test, ...], _Part, int]] = []
     while len(pool) > 1:
         tried = []
         for p in pool:
@@ -373,13 +410,13 @@ def _decide(c: _Call, parts: list[_Part], else_part: _Part,
         if ok:
             p, others, conj = min(ok, key=lambda x: (len(x[2]), -len(x[0].members), x[0].code,
                                                      pool.index(x[0])))
-            chosen.append((conj, p, c.alternatives(_bits(p.members), others, conj)))
+            chosen.append((conj, p, others))
             pool.remove(p)
             continue
         p, others, _ = max(tried, key=lambda x: (len(x[0].members), -pool.index(x[0])))
         halves = None
         if p.splits < max_splits and len(p.members) > 1:
-            halves = c.split(_bits(p.members), others)
+            halves = c.split(_bits(p.members), others, biggest)
         at = pool.index(p)
         pool.remove(p)
         if halves is not None:  # retried; otherwise folded into the else case
@@ -387,34 +424,63 @@ def _decide(c: _Call, parts: list[_Part], else_part: _Part,
                 pool.insert(at, _Part(p.code, p.slots, c.members(h), p.splits + 1))
         else:
             lost.append(p)
-    return chosen, else_part, lost
+    return _Told(chosen, else_part, lost)
 
 
-def learn_call(sig: CallSig, transitions: list[Transition], schema: Schema) -> Learned:
+def _once(told: _Told) -> _Told:
+    """The list without the cases that can never decide, because the same tests stand above
+    them: their transitions belong to the case above."""
+    cases: list[tuple[tuple[Test, ...], _Part, int]] = []
+    for conj, p, others in told.cases:
+        for i, (tests, q, left) in enumerate(cases):
+            if set(tests) <= set(conj):
+                cases[i] = (tests, replace(q, members=sorted(q.members + p.members)), left)
+                break
+        else:
+            cases.append((conj, p, others))
+    return told._replace(cases=cases)
+
+
+def _settle(c: _Call, told: _Told) -> _Told:
+    """What a draft becomes when it is told for good."""
+    told = _once(told)
+    if told.lost:
+        # something was seen that the list gets wrong: its reasons in another order may say it
+        for works in (False, True):
+            other = _once(_tell(c, works, biggest=True))
+            if _cost(other) < _cost(told):  # a crash by chance may be left over for it
+                told = other
+    return told
+
+
+def learn_call(sig: CallSig, transitions: list[Transition], schema: Schema, draft: bool = False) -> Learned:
     """Learn one call's cases from the transitions of that call in the list.
-    Support lists indices into `transitions`."""
+    Support lists indices into `transitions`. A `draft` is enough to explore
+    by: it is told once."""
     items = [(i, t) for i, t in enumerate(transitions)
              if t.call.name == sig.name and not left_to_engine(sig, t)]
     if not items:
         return _untried(sig)
     c = _Call(sig, items, schema)
-    parts = c.group()
-    big = [p for p in parts if p.code >= 400] or parts
-    chosen, else_part, lost = _decide(c, parts, _largest(big, parts))
-    if 400 <= else_part.code < 500 and any(_works(p) for p in lost):
+    told = _tell(c)
+    if 400 <= told.rest.code < 500 and any(_works(p) for p in told.lost):
         # it was seen to work where the list says it is refused: working takes more tests than
         # a case may have. Told the other way round, the refusals are the cases. A crash is
         # never folded away for it.
-        parts = c.group()
-        other = _decide(c, parts, _largest([p for p in parts if _works(p)], parts), MAX_REASONS)
-        if _count(other[2]) < _count(lost) and not any(p.code >= 500 for p in other[2]):
-            chosen, else_part, _ = other
+        other = _tell(c, works=True)
+        if _count(other.lost) < _count(told.lost) and not _crashes(other.lost):
+            told = other
+    rough = draft and (bool(told.lost) or len(_once(told).cases) < len(told.cases))
+    if not draft:
+        told = _settle(c, told)
 
-    cases = [Case(conj, p.code, p.effects()) for conj, p, _ in chosen]
-    cases.append(Case((), else_part.code, else_part.effects()))
-    sources = [p for _, p, _ in chosen] + [else_part]
+    cases = [Case(conj, p.code, p.effects()) for conj, p, _ in told.cases]
+    cases.append(Case((), told.rest.code, told.rest.effects()))
+    sources = [p for _, p, _ in told.cases] + [told.rest]
     support = {i: [c.index[k] for k in p.members] for i, p in enumerate(sources)}
-    return _learned(sig, cases, {i: alts for i, (_, _, alts) in enumerate(chosen)}, support)
+    alternatives = {i: c.alternatives(_bits(p.members), others, conj)
+                    for i, (conj, p, others) in enumerate(told.cases)}
+    return replace(_learned(sig, cases, alternatives, support), rough=rough)
 
 
 def _learned(sig: CallSig, cases: Sequence[Case], alternatives: dict[int, list[tuple[Test, ...]]],

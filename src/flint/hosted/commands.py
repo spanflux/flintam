@@ -135,7 +135,7 @@ def cmd_share(args) -> int:
     from flint.tool.commands import RULES_NAME, _need, _service
     from flint.tool.rulesfile import read_rules
     config, schema, _, _ = _service(args.config, None)
-    world = read_rules(_need(config.folder / RULES_NAME, "run flint learn first"))
+    world = read_rules(_need(config.folder / RULES_NAME))
     payload = share_payload(world)
     if not payload:
         print("No rule shapes to share: the rules file has no cases with conditions.")

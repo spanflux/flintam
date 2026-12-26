@@ -462,6 +462,15 @@ def test_the_app_is_left_with_the_goal_reached(remember):
     # finding out which call changed the parcel's label would have meant starting the app over
     assert app.state["order"][1]["status"] == "sent"
     assert p.result.cut  # and what isn't clear is not learned from
+    assert names(p.unlearned) == ["send"]  # the call that showed it
+
+
+def test_nothing_is_left_unlearned_when_it_went_as_expected(remember):
+    memory = remember(MemoryAdapter(PARCELS, PACKED), POSTED)
+    assert go(MemoryAdapter(PARCELS, PACKED), memory, "order 1: status = sent").unlearned == ()
+    # and a surprise that only one call can have made is learned
+    p = go(Eager(SHOP, START), remember(MemoryAdapter(SHOP, START), LIVED), "order 2: status = refunded")
+    assert p.answer == "done" and p.learned and p.unlearned == ()
 
 
 def test_only_calls_on_the_records_it_may_use_are_made(remember):

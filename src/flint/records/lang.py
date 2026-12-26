@@ -479,7 +479,7 @@ def strip_cases(text: str) -> str:
 
 def format_world(
     world: World,
-    notes: dict[tuple[str, int], list[str]] | None = None,
+    notes: dict[tuple[str, int | None], list[str]] | None = None,
     surprises: list[str] = (),
     header: list[str] = (),
 ) -> str:
@@ -494,6 +494,7 @@ def format_world(
         for i, (case, cond) in enumerate(zip(rules.cases, conds)):
             lines.append(f"  {cond.ljust(width)} -> {_fmt_outcome(case, world.schema, scope)}")
             lines += [f"      -- {n}" for n in notes.get((rules.sig.name, i), [])]
+        lines += [f"  -- {n}" for n in notes.get((rules.sig.name, None), [])]  # those of the whole call
     if world.expects:
         lines.append("")
         for ex in world.expects:

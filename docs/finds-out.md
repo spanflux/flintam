@@ -50,10 +50,10 @@ Broken: expect product.stock >= 0: create_order.
 
 Learned 24 cases for 8 calls from 1000 calls in 193 tries.
 Surprises:
-  crash      pay: case o.customer = u -> 500 (2 calls) (try 91). Rerun: flint replay 91
-  crash      refund: case u.role = staff -> 500 (3 calls) (try 71). Rerun: flint replay 71
-  broken     expect product.stock >= 0: create_order (try 187). Rerun: flint replay 187
-  broken     expect coupon.uses_left >= 0: apply_coupon (try 188). Rerun: flint replay 188
+  crash      pay: case o.customer = u -> 500 (2 calls) (try 91). Rerun: flint replay 91 --config docs/examples/shop
+  crash      refund: case u.role = staff -> 500 (3 calls) (try 71). Rerun: flint replay 71 --config docs/examples/shop
+  broken     expect product.stock >= 0: create_order (try 187). Rerun: flint replay 187 --config docs/examples/shop
+  broken     expect coupon.uses_left >= 0: apply_coupon (try 188). Rerun: flint replay 188 --config docs/examples/shop
 Rules: docs/examples/shop/behaviour.flint
 Evidence: docs/examples/shop/behaviour.evidence.jsonl
 ```
@@ -129,7 +129,7 @@ Nobody told FlintAM that the customer pays and staff refund. It worked that out 
 
 A system, to FlintAM, is a world of records. The shop has users, products, coupons and orders, each with a few fields. A call, such as `cancel(order#3) as user#1`, is FlintAM's action, the way a key press is in a game. Every try starts from a reset, so every try starts from the same records.
 
-Before each call FlintAM predicts the answer with the rules it has. When the answer differs, it is surprised, and it proposes rules around what changed: the status code, the fields that moved, the records created. It keeps the set of rules that explains everything it has seen, preferring fewer and simpler conditions, and relearns over the whole try at the end of each one. This is the method it uses on games, written for records.
+Before each call FlintAM predicts the answer with the rules it has. When the answer differs, it is surprised, and it proposes rules around what changed: the status code, the fields that moved, the records created. It keeps the set of rules that explains the most of what it has seen, preferring fewer and simpler conditions, and relearns over the whole try at the end of each one. This is the method it uses on games, written for records.
 
 Then it chooses its next experiment on purpose. It aims at calls it hasn't tried, at records that belong together (a credit and an invoice of the same customer), at the edges of its conditions (`qty = p.stock`, then one more), and at states where two equally good sets of rules disagree, and it plans the calls that get there in its own model.
 
@@ -141,7 +141,7 @@ Everything is seeded and budgeted by calls, so the same seed against the same sy
 
 `flint learn` writes two files next to `flint.toml`:
 
-- `behaviour.flint`: the rules, for people and agents to read and to keep in the repository. Under every case, a comment says which tries it was seen in, how many calls, and the command that reruns one. If a call also changes or makes records it doesn't name, the comment says which kind, since no rule can say it. At the end come the surprises and the number of invented tests.
+- `behaviour.flint`: the rules, for people and agents to read and to keep in the repository. Under every case, a comment says which tries it was seen in, how many calls, and the command that reruns one. If a call also changes or makes records it doesn't name, the comment says which kind, since no rule can say it. Under a call whose rules get some of its tries wrong, a comment names those tries. At the end come the surprises and the number of invented tests.
 - `behaviour.evidence.jsonl`: one line per try, invented tests included, with the calls, the answers and the records read back. This is what makes every rule rerunnable.
 
 The rules are written in the records dialect of FlintAM's [rule language](rule-language.md#the-records-dialect), so `what-if`, `goal` and `diff` can read them back, and you can edit a copy by hand. The header names the seed; the date is left out unless you pass `--date`, so a rerun gives the same file byte for byte.
@@ -159,9 +159,9 @@ Exceptions are often the most interesting thing in the file, because no error co
 
 ## The commands
 
-`flint learn <folder>` experiments on the system and writes the rules file and the evidence. The folder holds `flint.toml` (or name the file itself). Options: `--seed`, `--max-calls` (the call budget, reads included, default 1,000), `--date`, and `--allow-host` (see [the sandbox](#the-sandbox)). `--fresh` starts from nothing (below); `--local`, `--private` and `--mind` are in [Memory and the FlintAM mind](hosted-mind.md). A name instead of a folder still means a game: `flint learn balloons` works as before.
+`flint learn <folder>` experiments on the system and writes the rules file and the evidence. The folder holds `flint.toml` (or name the file itself); without one, it is the folder you are in. Options: `--seed`, `--max-calls` (the call budget, reads included, default 1,000), `--date`, and `--allow-host` (see [the sandbox](#the-sandbox)). `--fresh` starts from nothing (below); `--local`, `--private` and `--mind` are in [Memory and the FlintAM mind](hosted-mind.md). A name instead of a folder still means a game: `flint learn balloons` works as before.
 
-FlintAM remembers. The evidence file is its memory of the system: every try, with what it read back after each call. Run `flint learn` again on the same folder and FlintAM recalls what it learned, replays the fewest remembered tries that cover every rule to see whether the system still behaves the same, relearns only the calls that changed, and spends the rest of the budget on what it hasn't found out yet. It prints a `Memory:` line saying how many calls it recalled, what it checked and what changed. Its summary line then counts the tries it remembers, but only the calls it made this time, so a second run can show fewer calls than tries. `--fresh` starts from nothing. A changed schema (other records, fields or calls) also starts fresh.
+FlintAM remembers. The evidence file is its memory of the system: every try, with what it read back after each call. Run `flint learn` again on the same folder and FlintAM recalls what it learned, replays the fewest remembered tries that cover every rule to see whether the system still behaves the same, relearns only the calls that changed, and spends the rest of the budget on what it hasn't found out yet. It prints a `Memory:` line saying how many calls it recalled, what it checked and what changed. Its summary line then counts the tries it remembers, but only the calls it made this time, so a second run can show fewer calls than tries. When it can't read how the system starts, it writes nothing, and its memory stays as it was. `--fresh` starts from nothing. A changed schema (other records, fields or calls) also starts fresh.
 
 `flint replay <try>` resets the system, makes the try's calls again, and shows call by call whether each answer matches:
 
@@ -174,11 +174,11 @@ the try matches
 
 With no try number it reruns every try and every invented test.
 
-`flint why <try>` explains one answer. It reproduces the try from a reset, drops calls while the answer stays the same, names the case in the rules that decided it, and changes the deciding record's fields one at a time, by real calls, to show which test is responsible. Use `--calls FILE` for calls of your own (JSON: a list of objects with `name`, `args` and `caller`) and `--expect CODE` to say which answer is the failure. Its calls and reads are limited by `--max-calls` (default 1,000).
+`flint why <try>` explains one answer. It reproduces the try from a reset, drops calls while the answer stays the same, names the case in the rules that decided it, and changes the deciding record's fields one at a time, by real calls, to show which test is responsible. When the rules say another answer than the system gave, it tells you that instead. Use `--calls FILE` for calls of your own (JSON: a list of objects with `name`, `args` and `caller`) and `--expect CODE` to say which answer is the failure. Its calls and reads are limited by `--max-calls` (default 1,000).
 
 `flint what-if "<change>"` imagines a change. Give it one case, as in `"cancel: case o.status = shipped -> 200, o.status = cancelled"`, a whole call block, or `--rules FILE` for an edited copy of `behaviour.flint`. It runs the old and the new rules side by side over every recorded try and over every sequence of calls from the start, up to `--depth` calls (4 by default; 3 is much faster; it says so when the search was cut short), and lists what changes: answers that differ, field values that become reachable or unreachable, and `expect` lines that now break or hold, each with the shortest example. It makes no calls to the system.
 
-`flint goal "<what should be true>"` goes after a goal. Write a record with its number, then one or more conditions, as in `"order 1: status = paid and items = 1"`. A field that links to another record takes that record's number, as in `coupon = 1`. Several goals, each in its own quotes, must all be true at once. FlintAM looks up to three calls ahead (`--steps`), as far as 250,000 imagined calls take it (`--thoughts`), prints the shortest way it knows and does it, starting from a reset. It is done only when the system itself says that the goal is reached, and then it leaves the system that way. A goal it doesn't reach leaves the system as its last try left it. When a call does something else than expected, FlintAM learns from it and thinks again. When a call does something else than the same call did before, the app itself has changed: FlintAM says so and keeps nothing of that run, and the next `flint learn` looks there first to find out what changed. When a call answers that the app is too busy or can't be reached (429, 502, 503 or 504) and never did so before, FlintAM starts that try over. When it knows no way, it tries calls it has never tried when things looked like that, on the goal's records and those next to them, each from a reset and at most 20 of them (`--experiments`). A way that got there is remembered, so asking again takes one try. Its tries join the evidence, and `behaviour.flint` says what they taught it. `--think` only thinks: it says what it would do and sends nothing. `--only "order 5, card 1"` keeps it to those records and the goal's own; it doesn't limit which user makes the calls. `--out FILE` saves everything it imagined and did, as JSON lines. It exits with 0 when the goal is reached, with 1 when it isn't, and with 2 when it can't read the goal.
+`flint goal "<what should be true>"` goes after a goal. Write a record with its number, then one or more conditions, as in `"order 1: status = paid and items = 1"`. A field that links to another record takes that record's number, as in `coupon = 1`. Several goals, each in its own quotes, must all be true at once. FlintAM looks up to three calls ahead (`--steps`), as far as 250,000 imagined calls take it (`--thoughts`), prints the shortest way it knows and does it, starting from a reset. When it finds none, it looks again at the calls close to the goal, with the amounts that stand out there. It is done only when the system itself says that the goal is reached, and then it leaves the system that way. A goal it doesn't reach leaves the system as the last try left it. When a call does something else than expected, FlintAM learns from it and thinks again. If the goal is reached all the same, and an earlier call may have caused the difference, FlintAM says that it didn't learn it. When a call does something else than the same call did before, the app itself has changed: FlintAM says so and keeps nothing of that run, and the next `flint learn` looks there first to find out what changed. When a call answers that the app is too busy or can't be reached (429, 502, 503 or 504) and never did so before, FlintAM starts that try over. When it knows no way, it tries calls it has never tried when things looked like that, on the goal's records and those next to them, each from a reset and at most 20 of them (`--experiments`). The words and numbers that the goal names come first. A way that got there is remembered, so asking again takes one try. Its tries join the evidence, and `behaviour.flint` says what they taught it. `--think` only thinks: it says what it would do and sends nothing. `--only "order 5, card 1"` keeps it to those records and the goal's own; it doesn't limit which user makes the calls. `--out FILE` saves everything it imagined and did, as JSON lines. It exits with 0 when the goal is reached, with 1 when it isn't, and with 2 when it can't read the goal.
 
 `flint diff` is for continuous integration. It replays the evidence against the system as it is now, and reads back the same records. Tries from before a change that `flint learn` has taken in since are left out. A try that differs is made once more, slowly, because some systems refuse the same step twice within a second. If every answer and every record matches, the rules stand. Where something differs, it relearns only the calls involved, prints each changed rule, before and after, and each changed record, with the try that shows it, and exits with an error. It sees only what FlintAM read while learning. So it doesn't see a call that starts to change a record it doesn't name, an order made twice, or a refused call that changes something anyway. What is different each time is left out, such as a time, or a status that a background job sets, and the report names it. A field that changes with the day, or that a background job sets much sooner or later than before, can show up as a change: take it out of `schema.flint` and run `flint learn` again. `flint diff --accept` rewrites `behaviour.flint` with the new rules.
 
@@ -208,7 +208,7 @@ In GitHub Actions, the FlintAM diff action does this on every pull request. It s
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: spanflux/flintam@v0.1.13
+- uses: spanflux/flintam@v0.1.14
   with:
     start: python app.py --port 8000
     ready-url: http://127.0.0.1:8000/users
@@ -224,7 +224,7 @@ Keep your rules file in the repository? Add the badge:
 [![rules learned by FlintAM](https://img.shields.io/badge/rules-learned_by_FlintAM-102d26?labelColor=7cf2a4)](https://github.com/spanflux/flintam)
 ```
 
-All of these except `learn` look for `flint.toml` in the current folder; `--config` names another.
+All of these look for `flint.toml` in the current folder. To name another, give `flint learn` the folder, and the others `--config`.
 
 ## Your own service
 
@@ -273,7 +273,7 @@ flint learn .
 
 - `[service]`: the `name`, the `base` address, the `reset` (a call such as `"POST /__reset"`, or a local command such as `"cmd: docker compose exec api python seed.py"`; it is yours, and FlintAM runs it as written), and `allow`, the calls FlintAM may make, as method and path patterns (`"GET /*"`, `"POST /orders/*/pay"`). A `*` inside a path matches one segment, `**` any number of segments, and a `*` at the end the rest of the path. Every call, read and list in the file must match `allow`, or FlintAM stops before sending anything and names the ones that don't.
 - `[identity]`: how a call names its caller. Either a `header` that carries the user's id, or `tokens`, which map a user id to the name of an environment variable holding that user's token, such as `tokens = { 1 = "SHOP_TOKEN_ALICE" }`. FlintAM reads the token from the environment and sends it as a bearer token (`scheme` changes the word), or in the header `token_header` names (`token_header = "X-Redmine-API-Key"`).
-- `[records.<type>]`: how to `read` one record and `list` them all, for each record type. The people who make the calls are always the type `user`, whatever your app calls them. FlintAM finds each field in the answer by its name in `schema.flint`, and a link such as `customer -> user` in `customer_id` too. A field that no answer has counts as empty, without a warning, so check the names.
+- `[records.<type>]`: how to `read` one record and `list` them all, for each record type. The people who make the calls are always the type `user`, whatever your app calls them. FlintAM finds each field in the answer by its name in `schema.flint`, and a link such as `customer -> user` in `customer_id` too. A field that no answer has counts as empty, and FlintAM says which one after it has read the start.
 - `[calls.<name>]`: the `request` for each call, the `body` fields and which argument fills each, and `creates` when the call makes a new record.
 
 [docs/examples/shop/flint.toml](examples/shop/flint.toml) is a complete one.
@@ -318,7 +318,7 @@ They run FlintAM on your machine, with no key and no cost.
 - When only your test data changes between two lessons, `flint learn` can say that a call has changed though it hasn't, and learn it again from few tries. `flint learn --fresh` starts over.
 - The rule language adds and subtracts, and nothing more. FlintAM can learn that a balance moves by the new amount less the old one, but a price times a discount can't be written yet.
 - Conditions reach one step through a reference (`o.product.stock`), not further, and rules don't search for a record by value. A service that needs that can link the record with a reference field.
-- `flint goal` can only go after records that are there at the start, not after "an order that is shipped". Among the calls it has never tried, it tries one amount of each kind, so it can miss the right one, such as paying exactly what is due. When one amount worked and a bigger one was refused, it takes the lowest limit that fits both, so it can miss an amount in between. A change in the app that shows only with an amount it never tried looks like something new to it, until the next `flint learn`.
+- `flint goal` can only go after records that are there at the start, not after "an order that is shipped". When a call takes an amount, FlintAM doesn't go through all of them. It tries those that stand out, such as the number you ask for, what a record holds now and what is missing between the two, and it looks between an amount that worked and one that was refused. It can still miss an amount that nothing points to. A change in the app that shows only with an amount it never tried looks like something new to it, until the next `flint learn`.
 - Reading records back costs calls. Every call is followed by reads of the records it touched, and those count against the budget.
 - The sample services are small: 4 record types and 7 or 8 calls each. FlintAM has since run on 14 real apps, and we reported bugs in seven of them. [Apps FlintAM has learned](learned-apps.md) lists what came of each. How completely it learns services that large is still to be measured.
 

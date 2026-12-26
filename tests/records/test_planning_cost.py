@@ -104,15 +104,17 @@ def learned_bank(calls=250):
 
 
 def test_a_call_with_nothing_new_is_not_learned_again(monkeypatch):
-    real, asked = mind.learn_call, []
+    real, asked, drafts = mind.learn_call, [], []
 
-    def counted(sig, evidence, schema):
+    def counted(sig, evidence, schema, draft):
         asked.append((sig.name, sum(t.call.name == sig.name for t in evidence)))
-        return real(sig, evidence, schema)
+        drafts.append(draft)
+        return real(sig, evidence, schema, draft)
 
     monkeypatch.setattr(mind, "learn_call", counted)
     world, result = learned_bank()
     assert len(asked) == len(set(asked))  # never twice from the same evidence
+    assert all(drafts)  # these left nothing over
     whole = result.transitions[:min(result.cut, default=None)]  # the budget can cut the last one short
     assert result.learned == learn_world(world.schema, whole)[1]
 

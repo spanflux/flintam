@@ -77,6 +77,18 @@ def test_disallowed_call_never_sent(served):
     assert running.shop.requests == []
 
 
+def test_a_link_has_two_names_and_a_field_with_one_word_needs_none(served):
+    running = served()
+    # the products have a color the app doesn't send, and a kind of which there is only one
+    text = (TINY / "schema.flint").read_text().replace("  price int\n", "  price int\n  color {red, blue}\n  kind {thing}\n")
+    adapter = HttpAdapter(tiny(running.url)[0], parse_schema(text))
+    adapter.call(Call("create_order", (("p", 1), ("qty", 1), ("coupon", False)), caller=1))
+    assert adapter.missing_fields() == []  # nothing was read, so nothing is known
+    for ref in (("order", 1), ("product", 1), ("user", 1)):
+        adapter.read(ref)
+    assert adapter.missing_fields() == [("product", "color")]  # an order's product is in product_id
+
+
 def test_redirect_is_not_followed(served, monkeypatch):
     monkeypatch.setenv("TINY_TOKEN_1", "s3cr3t-value")
     other, first = served(), served(tokens={"s3cr3t-value": 1})

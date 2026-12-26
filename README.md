@@ -123,10 +123,10 @@ uv run flint what-if --depth 3 "cancel: case o.status = shipped -> 200, o.status
 ```
 Learned 24 cases for 8 calls from 1000 calls in 193 tries.
 Surprises:
-  crash      pay: case o.customer = u -> 500 (2 calls) (try 91). Rerun: flint replay 91
-  crash      refund: case u.role = staff -> 500 (3 calls) (try 71). Rerun: flint replay 71
-  broken     expect product.stock >= 0: create_order (try 187). Rerun: flint replay 187
-  broken     expect coupon.uses_left >= 0: apply_coupon (try 188). Rerun: flint replay 188
+  crash      pay: case o.customer = u -> 500 (2 calls) (try 91). Rerun: flint replay 91 --config docs/examples/shop
+  crash      refund: case u.role = staff -> 500 (3 calls) (try 71). Rerun: flint replay 71 --config docs/examples/shop
+  broken     expect product.stock >= 0: create_order (try 187). Rerun: flint replay 187 --config docs/examples/shop
+  broken     expect coupon.uses_left >= 0: apply_coupon (try 188). Rerun: flint replay 188 --config docs/examples/shop
 Rules: docs/examples/shop/behaviour.flint
 Evidence: docs/examples/shop/behaviour.evidence.jsonl
 ```

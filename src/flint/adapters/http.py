@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote
 
-from flint.adapters.base import AdapterError, Unreadable
+from flint.adapters.base import AdapterError, NoAnswer, Refused, Unreadable
 from flint.adapters.config import CallConfig, ConfigError, ServiceConfig, split_request
 from flint.adapters.sandbox import SandboxError, allowed_call, check_host
 from flint.records.schema import Call, Outcome, Ref, Schema, Value
@@ -141,6 +141,7 @@ class HttpAdapter:
         self.schema = schema
         self.calls_made = 0
         self.resets = 0
+        self._shown: dict[str, set[str]] = {}  # type -> the fields that some record of it had, empty or not
 
     # ------------------------------------------------------------- requests
 
@@ -158,6 +159,11 @@ class HttpAdapter:
 
     def _send(self, method: str, path: str, body: dict | None, user: int | None,
               check: bool = True) -> tuple[int, Value | dict | list]:
+        code, raw = self._answer(method, path, body, user, check)
+        return code, _json_or_none(raw)
+
+    def _answer(self, method: str, path: str, body: dict | None, user: int | None,
+                check: bool = True) -> tuple[int, bytes]:
         if check and not allowed_call(method, path, self.config.allow):
             raise SandboxError(f"{method} {path} is not in the allow list of flint.toml, so it is not sent")
         data = None if body is None else json.dumps(body).encode()
@@ -168,8 +174,8 @@ class HttpAdapter:
             try:
                 code, raw = TRANSPORT(method, self.config.base + path, headers, data)
             except (OSError, ValueError) as e:
-                raise AdapterError(f"{method} {path}: no answer from {self.config.base} ({type(e).__name__})") from None
-            return code, _json_or_none(raw)
+                raise NoAnswer(f"{method} {path}: no answer from {self.config.base} ({type(e).__name__})") from None
+            return code, raw
         request = urllib.request.Request(self.config.base + path, data=data, method=method)
         request.add_header("Accept", "application/json")
         if data is not None:
@@ -183,8 +189,8 @@ class HttpAdapter:
             except urllib.error.HTTPError as e:
                 code, raw = e.code, e.read()
         except NO_ANSWER as e:
-            raise AdapterError(f"{method} {path}: no answer from {self.config.base} ({type(e).__name__})") from None
-        return code, _json_or_none(raw)
+            raise NoAnswer(f"{method} {path}: no answer from {self.config.base} ({type(e).__name__})") from None
+        return code, raw
 
     def _path(self, template: str, values: dict[str, Value]) -> str:
         return PLACEHOLDER.sub(lambda m: quote(str(values[m.group(1)]), safe=""), template)
@@ -201,13 +207,13 @@ class HttpAdapter:
             except (OSError, subprocess.CalledProcessError) as e:
                 raise AdapterError(f"the reset command failed ({e})") from None
             if TRANSPORT is None and not wait_ready(self.config.base, READY_WAIT):
-                raise AdapterError(f"the service at {self.config.base} didn't answer within "
-                                   f"{READY_WAIT:.0f} s of the reset command")
+                raise NoAnswer(f"the service at {self.config.base} didn't answer within "
+                               f"{READY_WAIT:.0f} s of the reset command")
             return
         method, path = split_request(self.config.reset, "reset")
         code, _ = self._send(method, path, None if method == "GET" else {}, None, check=False)
         if not 200 <= code < 300:
-            raise AdapterError(f"reset answered {code}")
+            raise Refused(f"reset answered {code}", code)
 
     def call(self, c: Call) -> Outcome:
         self.calls_made += 1
@@ -254,7 +260,10 @@ class HttpAdapter:
         if not isinstance(payload, dict):
             return None
         out: dict[str, Value] = {}
+        shown = self._shown.setdefault(rtype, set())
         for f in self.schema.record(rtype).fields:
+            if f.name in payload or f.kind == "ref" and f"{f.name}_id" in payload:
+                shown.add(f.name)
             out[f.name] = _ref_id(payload, f.name) if f.kind == "ref" else payload.get(f.name)
             if f.kind == "int" and isinstance(out[f.name], dict) and type(out[f.name].get("id")) is int:
                 out[f.name] = out[f.name]["id"]  # a status or type sent as {"id": 5, "name": ...}
@@ -264,6 +273,12 @@ class HttpAdapter:
                 out[f.name] = bool(out[f.name])  # SQLite and MySQL send booleans as 0 and 1
         return out
 
+    def missing_fields(self) -> list[tuple[str, str]]:
+        """The fields, each with its type, that none of the records read so far had. One that can
+        only be one word may be left out by the app."""
+        return [(r.name, f.name) for r in self.schema.records if r.name in self._shown for f in r.fields
+                if f.name not in self._shown[r.name] and not (f.kind == "word" and len(f.words) == 1)]
+
     def list(self, type: str) -> list[int]:
         if _users_from_tokens(self.config, self.schema, type):
             return sorted(self.config.tokens)
@@ -271,9 +286,12 @@ class HttpAdapter:
         ids: set[int] = set()
         for reader in self._readers():
             self.calls_made += 1
-            code, payload = self._send(method, path, None, reader)
+            code, raw = self._answer(method, path, None, reader)
             if not 200 <= code < 300:
                 raise Unreadable(f"listing {type} answered {code}", code)
+            payload = _json_or_none(raw)
+            if payload is None and raw.strip() not in (b"", b"null"):  # a web page, say: not a list with nothing in it
+                raise Unreadable(f"listing {type} answered {code}, but not in JSON", code)
             key = self.config.records[type].key
             ids.update(r[key] for r in _the_list(payload) or []
                        if isinstance(r, dict) and isinstance(r.get(key), int)

@@ -35,6 +35,7 @@ class WhyResult:
     deciding: list[tuple[Test, Value, int]] = field(default_factory=list)  # (test, value tried, code)
     experiments: int = 0
     code: int = 0  # the failing code
+    said: int = 0  # the code that the learned rules give; when it is another, their tests explain nothing
     original: int = 0  # how many calls the failure came with
 
 
@@ -49,17 +50,17 @@ def read_all(adapter: Adapter, schema: Schema) -> State:
     return state
 
 
-def _run(adapter: Adapter, world: World, calls: list[Call]) -> tuple[Outcome, State, int]:
+def _run(adapter: Adapter, world: World, calls: list[Call]) -> tuple[Outcome, State, Outcome, int]:
     """Reset, make every call but the last, read the records, make the last.
-    Returns the last outcome, the state it was made in and the case that the
-    learned rules decide it by."""
+    Returns the last outcome, the state it was made in, and the outcome that
+    the learned rules give it with the case they decide it by."""
     adapter.reset()
     for c in calls[:-1]:
         adapter.call(c)
     before = read_all(adapter, world.schema)
     out = adapter.call(calls[-1])
-    _, _, case = step(world, before, calls[-1])
-    return out, before, case
+    said, _, case = step(world, before, calls[-1])
+    return out, before, said, case
 
 
 def _flip(t: Test, schema: Schema, world: World, call: Call) -> Test | None:
@@ -99,7 +100,7 @@ def why(adapter: Adapter, world: World, calls: list[Call], expect: int | None = 
         raise ValueError("why needs at least one call")
     schema = world.schema
     last = calls[-1]
-    out, before, case = _run(adapter, world, calls)
+    out, before, said, case = _run(adapter, world, calls)
     failed = out.code == expect if expect is not None else out.code >= 400
     if not failed:
         return WhyResult(False, list(calls), case, last.name, code=out.code, original=len(calls))
@@ -112,13 +113,13 @@ def why(adapter: Adapter, world: World, calls: list[Call], expect: int | None = 
         shortened = False
         for i in range(len(seq) - 1):
             trial = seq[:i] + seq[i + 1:]
-            o, b, c = _run(adapter, world, trial)
+            o, b, _, c = _run(adapter, world, trial)
             if o.code == code and c == case:
                 seq, before, shortened = trial, b, True
                 break
 
-    result = WhyResult(True, seq, case, last.name, code=code, original=len(calls))
-    if case < 0:
+    result = WhyResult(True, seq, case, last.name, code=code, said=said.code, original=len(calls))
+    if case < 0 or said.code != code:
         return result
     tests = world.rules(last.name).cases[case].tests
     dom = domain(schema, [], world, start=before)

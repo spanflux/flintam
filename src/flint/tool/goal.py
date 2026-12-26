@@ -40,7 +40,7 @@ from flint.records.goal import (
     parse_goal,
     parse_records,
     pursue,
-    think,
+    think_again,
 )
 from flint.records.lang import RecordsParseError, format_case, parse_schema
 from flint.records.memory import FORMAT, Memory, fingerprint, read_memory
@@ -48,7 +48,19 @@ from flint.records.mind import LearnResult, Surprise, _word
 from flint.records.observe import Transition, left_by
 from flint.records.rules import World
 from flint.records.schema import Call, Schema, State
-from flint.tool.commands import EVIDENCE_NAME, RULES_NAME, _folder, _hosted, _need, _send, _service, _take, call_text
+from flint.tool.commands import (
+    EVIDENCE_NAME,
+    RULES_NAME,
+    _folder,
+    _hosted,
+    _need,
+    _send,
+    _service,
+    _take,
+    call_text,
+    hint,
+    learn_command,
+)
 from flint.tool.rulesfile import (
     _call_json,
     append_evidence,
@@ -60,7 +72,6 @@ from flint.tool.rulesfile import (
     write_rules,
 )
 
-LEARN_FIRST = "run flint learn first"
 STOPPED = "you stopped it"
 
 
@@ -73,7 +84,7 @@ def cmd_goal(args) -> int:
     remote = None
     if args.think:
         folder = _folder(args.config)
-        schema = parse_schema(_need(folder / RULES_NAME, LEARN_FIRST).read_text())
+        schema = parse_schema(_need(folder / RULES_NAME).read_text())
     else:
         config, schema, expects, adapter = _service(args.config, args.allow_host)
         folder = config.folder
@@ -102,14 +113,15 @@ def cmd_goal(args) -> int:
 
 
 def _remembered(folder: Path, schema: Schema) -> Memory:
-    _need(folder / RULES_NAME, LEARN_FIRST)
-    memory = read_memory(_need(folder / EVIDENCE_NAME, LEARN_FIRST))
+    _need(folder / RULES_NAME)
+    memory = read_memory(_need(folder / EVIDENCE_NAME))
+    learn_first = f"run {learn_command(folder)} first"
     if memory.fingerprint is None:
-        raise ValueError(f"{EVIDENCE_NAME} was written before FlintAM kept memory; {LEARN_FIRST}")
+        raise ValueError(f"{EVIDENCE_NAME} was written before FlintAM kept memory; {learn_first}")
     if memory.fingerprint != fingerprint(schema):
-        raise ValueError(f"The schema changed since {EVIDENCE_NAME} was written; {LEARN_FIRST}")
+        raise ValueError(f"The schema changed since {EVIDENCE_NAME} was written; {learn_first}")
     if memory.format < FORMAT:
-        raise ValueError(f"{EVIDENCE_NAME} was written by an older FlintAM; {LEARN_FIRST}")
+        raise ValueError(f"{EVIDENCE_NAME} was written by an older FlintAM; {learn_first}")
     return memory
 
 
@@ -128,7 +140,7 @@ def _only_think(goal: Goal, only, memory: Memory, written: World | None, schema:
     try:
         beliefs = believes(schema, memory, written)
         out.line(start=memory.start)
-        t = think(beliefs, goal, only, args.steps, args.thoughts, note=out.thought, looked_from=looked_from)
+        t = think_again(beliefs, goal, only, args.steps, args.thoughts, note=out.thought, looked_from=looked_from)
     except KeyboardInterrupt:
         return _end("unsure", STOPPED, Thoughts("unsure"), args, [])
     out.came_to(t)
@@ -244,7 +256,7 @@ def _go(goal: Goal, only, memory: Memory, written: World | None, schema: Schema,
         p = pursue(adapter, schema, goal, memory, expects, only, args.steps, args.thoughts, max_calls=args.max_calls,
                    say=say, note=out.thought, tell=tell, experiments=args.experiments, written=written)
     except AdapterError as e:
-        raise AdapterError(f"the start of the app at {config.base} couldn't be read ({e}). Is it running?") from None
+        raise AdapterError(f"the start of the app at {config.base} couldn't be read ({e}).{hint(e)}") from None
     except KeyboardInterrupt:  # before its first thought
         return _end("unsure", STOPPED, Thoughts("unsure"), args, []), False
     out.line(answer=p.answer, **({"why": p.why} if p.why else {}), tries=p.tries, experiments=p.experiments,
@@ -255,21 +267,26 @@ def _go(goal: Goal, only, memory: Memory, written: World | None, schema: Schema,
         code = 0
     else:
         code = _end(p.answer, p.why, p.thoughts, args, not_seen_to_work(schema, p.result.transitions, goal, only), p)
+        if p.tries and "stopped answering" not in p.why:
+            print("The app stays as the last try left it, not as it started.")
     for s in p.broke:
         print(f"Broken: {s.text}.")
     if not p.tries:
         return code, False
     if not p.same_start:
         print("The app no longer starts the way FlintAM remembers it, so nothing of this was kept. "
-              "flint learn --fresh starts over.")
+              f"{learn_command(config.folder)} --fresh starts over.")
         return code, False
     if p.changed:
         print(f"{' and '.join(p.changed)} no longer {'does' if len(p.changed) == 1 else 'do'} what FlintAM remembered, "
-              "so nothing of this was kept. flint learn finds out what changed.")
+              f"so nothing of this was kept. {learn_command(config.folder)} finds out what changed.")
         recalled = [ep.try_n for ep in memory.episodes if ep.learnable]
         with _or_say_so():
             doubt_evidence(config.folder / EVIDENCE_NAME, {recalled[n - 1] for n in p.doubted})
         return code, True
+    if p.unlearned:
+        print(f"{' and '.join(map(call_text, p.unlearned))} did something else than expected. "
+              "FlintAM didn't learn that, because an earlier call may have caused it.")
     old = believes(schema, memory, written).world if p.learned else None
     for name in p.learned:
         print(f"What it learned about {name}:")
@@ -294,8 +311,8 @@ def _end(answer: str, why: str, t: Thoughts, args, unseen: list[str], p: Pursuit
         print("It is like that already, so there is nothing to do.")
         return 0
     if answer == "none":
-        print(f"It knows no way within {_count(t.steps, 'step')}: it looked at everything that far, "
-              f"{_count(t.imagined, 'call')}.")
+        looked = "every call that far, but only with some numbers" if t.some_numbers else "everything that far"
+        print(f"It knows no way within {_count(t.steps, 'step')}: it looked at {looked}, {_count(t.imagined, 'call')}.")
         if t.steps < args.steps:
             print(f"It ran out of thoughts before {_count(t.steps + 1, 'step')}; raise them with --thoughts.")
         if p and p.experiments:
