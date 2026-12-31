@@ -16,8 +16,9 @@ docker run -d --name kimai --network kinet -p 8001:8001 \
 for i in $(seq 1 180); do curl -s -o /dev/null -w "%{http_code}" $B/ping | grep -qE "200|401" && break; sleep 2; done
 docker exec kimai /opt/kimai/bin/console kimai:user:create boss boss@example.com ROLE_SUPER_ADMIN flint-boss-local-1 >/dev/null
 docker exec kimai /opt/kimai/bin/console kimai:user:create worker worker@example.com ROLE_USER flint-worker-local-1 >/dev/null
+# Kimai keeps only the SHA-256 of a token since 2.78.0
 TB=$(python3 -c "import secrets;print(secrets.token_hex(20))"); TW=$(python3 -c "import secrets;print(secrets.token_hex(20))")
-docker exec kdb mariadb -ukimai -pkimai-local kimai -e "insert into kimai2_access_token(user_id,token,name) select id,'$TB','flint' from kimai2_users where username='boss'; insert into kimai2_access_token(user_id,token,name) select id,'$TW','flint' from kimai2_users where username='worker';"
+docker exec kdb mariadb -ukimai -pkimai-local kimai -e "insert into kimai2_access_token(user_id,token,name) select id,sha2('$TB',256),'flint' from kimai2_users where username='boss'; insert into kimai2_access_token(user_id,token,name) select id,sha2('$TW',256),'flint' from kimai2_users where username='worker';"
 A="Authorization: Bearer $TB"; J='Content-Type: application/json'
 curl -sf -o /dev/null -X POST -H "$A" -H "$J" $B/customers -d '{"name":"Acme","country":"DE","currency":"EUR","timezone":"UTC"}'
 curl -sf -o /dev/null -X POST -H "$A" -H "$J" $B/projects -d '{"name":"Site","customer":1}'

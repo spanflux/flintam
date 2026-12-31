@@ -13,7 +13,8 @@ workflow never uploads: the log, the notes and the rest of OUT name the app, not
 the call, so a crash reaches its project privately first.
 
 Nothing is cut when nothing changed since the latest version. An app that has
-stopped working keeps its earlier rules. A changed version is compared with the
+stopped working keeps its earlier rules, and its name goes to OUT/failed.txt, on
+which the scheduled workflow fails once the rest is saved. A changed version is compared with the
 latest one on the sample services: if it is clearly worse, nothing is saved and
 the run fails (exit 3), since every new run starts from the newest version.
 --write saves the version with the project's secret key
@@ -51,6 +52,7 @@ CHECK_SEEDS = 16  # runs on each sample service from each version, when the two 
 WORSE_SHARE = 0.01  # clearly worse: at least this share of the answers lost,
 WORSE_CHANCE = 0.05  # and a loss that size less likely than this between equally good versions
 HELD = "held"  # OUT/held: held apps in full; the workflow leaves it out of the upload
+FAILED = "failed.txt"  # OUT/failed.txt: the apps that couldn't be learned; the workflow fails on them, last
 
 
 @dataclass
@@ -424,6 +426,7 @@ def run(out: Path, worlds_file: Path, only: list[str] | None, h: Hosted | None,
         else:
             (learned_dir / f"{w['name']}.json").write_text(json.dumps(s.__dict__))
         systems.append(s)
+    (out / FAILED).write_text("".join(f"{name}\n" for name, _ in failed))
     published, held = [], []
     for s in systems:
         (held if s.held else published).append(s)

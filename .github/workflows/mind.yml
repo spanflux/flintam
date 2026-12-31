@@ -56,6 +56,15 @@ jobs:
             cut/
             !cut/held/
           if-no-files-found: ignore
+      # also once the rest is saved: an app that no longer starts or answers keeps its
+      # earlier rules, and the job fails, so the owner hears of it the same day
+      - name: Every app learned
+        if: always()
+        run: |
+          if [ -s cut/failed.txt ]; then
+            echo "::error::Couldn't learn: $(tr '\n' ' ' < cut/failed.txt)"
+            exit 1
+          fi
       # last, once the rest of the cut is saved and uploaded: a held app fails the
       # job, so the owner hears of it, and the public log names nothing
       - name: Held for review

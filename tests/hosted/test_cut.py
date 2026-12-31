@@ -268,6 +268,29 @@ def test_a_held_app_fails_the_job_last_and_names_nothing():
     assert "An app was held for review; see the run locally." in step
 
 
+def test_an_app_that_could_not_be_learned_fails_the_job_last_even_when_nothing_changed(tmp_path, monkeypatch):
+    broken = [True]
+    def learn(w, budget, say=print):
+        if broken[0] and w["name"] == "gitea":
+            raise RuntimeError("no token")
+        return _system(w["name"])
+    monkeypatch.setattr(cut, "learn_world", learn)
+    monkeypatch.setattr(cut, "unchanged", lambda *a: True)  # no cut, so no version.json to read it from
+    worlds = tmp_path / "worlds.toml"
+    worlds.write_text("".join(f'[[world]]\nname = "{n}"\nsource = "{n}"\nfolder = "."\naddress = "x"\n'
+                              for n in ("shop", "gitea")))
+    def run():
+        assert cut.run(tmp_path / "out", worlds, None, None, say=lambda *_: None) is None
+        return (tmp_path / "out" / cut.FAILED).read_text()
+    assert run() == "gitea\n"
+    broken[0] = False
+    assert run() == ""  # a rerun that learns it after all clears it
+    text = _workflow()
+    step = text[text.index("- name: Every app learned"):]
+    assert text.index("- name: Every app learned") > text.index("actions/upload-artifact")
+    assert "if: always()" in step and f"-s cut/{cut.FAILED}" in step and "exit 1" in step
+
+
 class _FailsAt(_Hosted):
     """A database that refuses the nth POST of a system (or every DELETE, with undo=False)."""
 
