@@ -63,15 +63,15 @@ In all, 23 of the 40 runs produced a game that passed every check, and all 69 of
 
 | Game | Seeds with an invention | What changed |
 |---|---|---|
-| keys | 5 of 5 | Walls can be broken: with a key, walking into a wall breaks it, so the doors become decoys (seed 0); or a player without a key breaks a wall and takes a key from it, then opens doors with it (seeds 1 and 2). All three are strong. Seeds 3 and 4 are weak: the key is dropped on the first step and doors never open, or every step gives a key, so the real keys go unused. |
-| bridge | 5 of 5 | A pushed crate crushes whatever is in front of it, walls included (seeds 1, 3, 4, strong); a wall can be pushed into a pit to fill it (seed 0, strong). Seed 2 is weak: a pushed crate simply vanishes, so crates become obstacles to delete. |
+| keys | 5 of 5 | With a key, walking into a wall breaks it, and doors no longer open, so they become decoys (seeds 0, 1 and 2, strong: three times the same new rule, each with levels of its own). Seeds 3 and 4 are weak: the key is dropped on the first step and doors never open, or every step gives a key, so the real keys go unused. |
+| bridge | 5 of 5 | A pushed crate crushes whatever is in front of it, walls included (seeds 3 and 4, strong); a crate pushed into a wall takes the wall with it, and both are gone (seed 1, strong); a wall can be pushed into a pit to fill it (seed 0, strong). Seed 2 is weak: a pushed crate simply vanishes, so crates become obstacles to delete. |
 | balloons | 5 of 5 | Balloons break through walls (seeds 0, 1, 3, 4, strong). Seed 2 is odd but real: levels start with no player, and a balloon that reaches the ceiling becomes one. |
 | paint | 3 of 5 | Two are odd but real: stepping back onto paint is allowed but erases it (seed 1), and moving left beside a wall leaves a copy of the painter, so two paint together (seed 4). Seed 2 is weak: only the goal changed, so it plays like the original. |
 | push | 4 of 5 | Two are strong: pushing a crate that already sits on its target moves the target one step and uses up the crate (seed 1), and a crate pushed against a placed crate becomes a second player, so both move together to finish (seed 3). Seed 2 is odd but real: levels start with no player, and a crate becomes one. Seed 0 is weak: every wall beside an empty space turns into a player, and the level dissolves. |
 | miner | 1 of 5 | Weak: the changed rule is never used in the solutions (seed 4). |
 | rocks, walk | 0 of 5 | Nothing passed. FlintAM tried every change it could make to walk; on rocks it once failed to learn a level, so it had nothing solid to rewrite. |
 
-That makes 13 strong inventions, where the new rule changes how every level is played, 4 odd but real ones, and 6 weak ones. The invented games are in [evidence/invented/](../evidence/invented/), and you can play any of them, for example:
+That makes 13 strong inventions, where the new rule changes how every level is played, 4 odd but real ones, and 6 weak ones. Some of the 13 share a rule, so they hold seven different new rules. The invented games are in [evidence/invented/](../evidence/invented/), and you can play any of them, for example:
 
 ```bash
 uv run flint play evidence/invented/keys-s0-20261210-002739.flint
@@ -197,23 +197,23 @@ Knowing how a system behaves is one thing, getting somewhere in it is another. I
 
 After a full lesson, all 228 goals came out right. After a short one FlintAM knows little, and there its experiments count: it reached 41 of the 119 only by trying something it had never tried. It missed 3 goals, and the way to each of them takes three calls.
 
-Then a real app: Spree 6.1.1, an open-source shop, in a test copy on our own computer. FlintAM had learned what happens there to orders, payments, gift cards and returns: 3,000 calls in 442 tries. For this test it remembered only the first 10, 40, 100 or 200 of those tries. The goals were the ones that a later try had reached within three calls. So there is a way to each of them, but FlintAM doesn't remember one.
+Then a real app: Spree 6.1.1, an open-source shop, in a test copy on our own computer. FlintAM had learned what happens there to orders, payments, gift cards and returns: 3,000 calls in 442 tries. For this test it remembered only the first 10, 40, 100 or 200 of those tries. The goals were the ones that a later try had reached within three calls. So there is a way to each of them, but FlintAM doesn't remember one. We asked for the same 102 goals twice, with 0.1.13 on December 25 and with 0.1.14 a day later.
 
-| It remembers | Goals | Reached | Of these without trying anything new |
-|---|---|---|---|
-| 10 tries | 46 | 38 | 6 |
-| 40 tries | 32 | 26 | 5 |
-| 100 tries | 16 | 13 | 3 |
-| 200 tries | 8 | 5 | 1 |
-| **All** | **102** | **82** | **15** |
+| It remembers | Goals | Reached with 0.1.13 | Reached with 0.1.14 | Of these without trying anything new |
+|---|---|---|---|---|
+| 10 tries | 46 | 38 | 37 | 10 |
+| 40 tries | 32 | 26 | 27 | 7 |
+| 100 tries | 16 | 13 | 12 | 3 |
+| 200 tries | 8 | 5 | 5 | 1 |
+| **All** | **102** | **82** | **81** | **21** |
 
-FlintAM never said that a goal was reached when Spree didn't agree. For 67 of the 82 it first had to try something new, and half of the time six such calls or fewer were enough. A typical goal took 24 seconds, and the slowest a little over three minutes. These 82 are 41 different goals, since most came up with more than one memory. Afterwards we made its way to each of the 41 once more without FlintAM, and all 41 got there.
+FlintAM never said that a goal was reached when Spree didn't agree. With 0.1.14 it first had to try something new for 60 of the 81, and half of the time five such calls or fewer were enough. A typical goal took 15 seconds, and the slowest a little over three minutes. These 81 are 43 different goals, since most came up with more than one memory. Afterwards we made each of its ways once more without FlintAM, 49 in all, and every one got there.
 
-The other 20 goals do have a way, but FlintAM said that it knows none. Half of them need the right amount, such as paying exactly what is due, and at the time FlintAM tried only one amount of each kind. Since 0.1.14 it tries the amounts that stand out, but this test hasn't been repeated with it.
+We had made 0.1.14 after seeing what 0.1.13 missed here, above all the right amount, such as paying exactly what is due. It now gets there in six of eight such cases, against one before. But it lost eight goals that 0.1.13 had reached, each by cancelling an order, which FlintAM had never tried there. 0.1.14 has many more amounts to try, so it used up its 20 experiments first, or gave up after six ways that didn't work. So in the shop it is no better, and this is what we repair next.
 
-This was the second test in Spree. In the first, FlintAM reached 58 of 75 goals and showed us a fault, which we repaired. The second test took other beginnings of its memory, but 36 of its 46 different goals had come up in the first one too. Four goals were asked again, because the shop had stopped answering. After this test we repaired more things in FlintAM. Nine of the goals, asked again with nearly all of these repairs in, went exactly the same way.
+Before these two there was a first test, in which FlintAM reached 58 of 75 goals and showed us a fault, which we repaired. It took other beginnings of its memory, but 36 of the 46 different goals here had come up in it too. With 0.1.13 four goals were asked again, and with 0.1.14 three, because the shop had stopped answering.
 
-The result files are in [evidence/software](../evidence/software/): `release-software.json`, `questions-8-seeds.json` (Dec 24), `release-questions.json` (Dec 15), `release-experience-3.json`, `goals.json`, `goals-short.json`, `goals-spree.json` and `goals-spree-checks.json` (Dec 25), and the coding agent's `agent-release.json` (Dec 21), `agent-3-alone.json` and `agent-3-flint.json` (Dec 10).
+The result files are in [evidence/software](../evidence/software/): `release-software.json`, `questions-8-seeds.json` (Dec 24), `release-questions.json` (Dec 15), `release-experience-3.json`, `goals.json`, `goals-short.json`, `goals-spree.json` and `goals-spree-checks.json` (Dec 25), `goals-spree-0.1.14.json` and `goals-spree-0.1.14-checks.json` (Dec 26), and the coding agent's `agent-release.json` (Dec 21), `agent-3-alone.json` and `agent-3-flint.json` (Dec 10).
 
 To run it yourself (FlintAM and Schemathesis only; the coding agent costs money and runs only when named):
 
