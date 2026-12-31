@@ -1,0 +1,56 @@
+# FlintAM left alone: every night it takes four of its own games, tries every way to
+# change one rule, and keeps at most one new game (python -m flint.nightly.run).
+name: invent
+
+on:
+  schedule:
+    - cron: "43 8 * * *"  # daily, a few hours after the learner (mind.yml)
+  workflow_dispatch:
+    inputs:
+      write:
+        description: "Save the night where the page reads it (otherwise only the review folder)"
+        type: boolean
+        default: false
+      day:
+        description: "Try another day, as 2026-12-31 (never saved)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: invent
+  cancel-in-progress: false
+
+jobs:
+  night:
+    # scheduled runs only on the public repo, where Actions minutes are free
+    if: github.event_name != 'schedule' || !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 200  # each of the four games stops itself after 40 minutes
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Invent
+        env:
+          FLINT_SERVICE_KEY: ${{ secrets.FLINT_SERVICE_KEY }}
+          WRITE: ${{ github.event_name == 'schedule' || inputs.write }}
+          DAY: ${{ inputs.day }}
+        run: |
+          if [ -n "$DAY" ]; then
+            uv run python -m flint.nightly.run night --day "$DAY"
+          elif [ "$WRITE" = "true" ]; then
+            uv run python -m flint.nightly.run night --write
+          else
+            uv run python -m flint.nightly.run night
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: night
+          path: night/
+          if-no-files-found: ignore
