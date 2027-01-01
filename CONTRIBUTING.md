@@ -52,6 +52,8 @@ Every change comes in as a pull request, and is squashed into one commit when it
 
 Before your first pull request is merged, you sign a short contributor agreement. It gives Spanflux the rights it needs to keep FlintAM's options open, while the engine stays open source under Apache 2.0. When you open your first pull request, a bot asks you to sign the [FlintAM Contributor License Agreement](https://cla-assistant.io/spanflux/flintam) with one click.
 
+> **The mind is always free.** Everything FlintAM needs to learn, think and invent stays open under the Apache 2.0 license, and anyone can read every version of its shared mind. Spanflux may charge for convenience, scale and support. Nothing that is open will ever become paid.
+
 ## Good first issues
 
 - Write a new game in the [rule language](docs/rule-language.md), check that every level can be won, and report whether FlintAM learns it.

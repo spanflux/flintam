@@ -220,3 +220,5 @@ Roman Pelevin, Spanflux
 
 FlintAM is open source under the [Apache 2.0 license](https://github.com/spanflux/flintam/blob/main/LICENSE), by Spanflux LLC.
 
+> **The mind is always free.** Everything FlintAM needs to learn, think and invent stays open under the Apache 2.0 license, and anyone can read every version of its shared mind. Spanflux may charge for convenience, scale and support. Nothing that is open will ever become paid.
+
