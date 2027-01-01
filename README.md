@@ -5,9 +5,9 @@
 
 **AI predicts the probable. FlintAM invents the new.**
 
-FlintAM learns the rules of anything it can try and remembers all it finds, in the cloud, in Claude Code or Codex, or on your own machine. FlintAM is an artificial mind: it builds a model of its world by acting and watching what happens, then rewrites that model on purpose to invent something new. It is open source, runs on a laptop, and you can read every rule it believes.
+Give FlintAM a goal and it thinks, leave it alone and it invents. FlintAM learns the rules of anything it can try and remembers all it finds, in the cloud, in Claude Code or Codex, or on your own machine. FlintAM is an artificial mind: it builds a model of its world by acting and watching what happens, then rewrites that model on purpose to invent something new. It is open source, runs on a laptop, and you can read every rule it believes.
 
-[Website](https://flintam.com) · [Play an invented game](https://flintam.com/play/) · [Docs](https://github.com/spanflux/flintam/tree/main/docs) · [Results](https://github.com/spanflux/flintam/blob/main/docs/results.md) · [Discussions](https://github.com/spanflux/flintam/discussions)
+[Give it a goal](https://flintam.com/goal/) · [Website](https://flintam.com) · [Play an invented game](https://flintam.com/play/) · [Docs](https://github.com/spanflux/flintam/tree/main/docs) · [Results](https://github.com/spanflux/flintam/blob/main/docs/results.md) · [Discussions](https://github.com/spanflux/flintam/discussions)
 
 ![flint demo: FlintAM learns a sample orders API, finds its crashes, imagines a rule change, and shows a game it invented](https://raw.githubusercontent.com/spanflux/flintam/main/docs/demo/flint-demo.svg)
 
@@ -197,7 +197,8 @@ FlintAM learns while it plays. When something on screen doesn't match what its r
 ## Roadmap
 
 - Done in December 2026: people give FlintAM goals in small games, on [flintam.com/goal](https://flintam.com/goal/), and in their own apps, with `flint goal`.
-- March 2027: new inventions every day, and three questions answered in public.
+- January to March 2027: a memory that helps in new worlds, before anything else.
+- March 2027: new inventions every day (the nights began on January 1), and three questions answered in public.
 - June 2027: a first simple world of physics.
 - September 2027: FlintAM invents simple machines there.
 - December 2027, FlintAM 1.0: one mind in games, apps and simple physics.

@@ -21,6 +21,6 @@ Real apps we ran FlintAM on, each on our own test copy. FlintAM tried their API 
 
 FlintAM sometimes mixes up conditions, so a rule here is a lead to check, not a fact about the app. None of these projects is connected with FlintAM.
 
-## Name the next one
+## What helps now
 
-[Name an app](https://github.com/spanflux/flintam/issues/new?template=name-an-app.yml), or add a 👍 to one already on [the wish list](https://github.com/spanflux/flintam/issues?q=is%3Aissue+is%3Aopen+label%3Aname-an-app+sort%3Areactions-%2B1-desc). It needs public code and a web API, and has to run in Docker.
+We aren't adding more apps for now. What helps FlintAM most is a game or an API it can't learn: [stump FlintAM](https://github.com/spanflux/flintam/issues/new?template=stump-flintam.yml), and you go in [Who stumped FlintAM](stumped.md).

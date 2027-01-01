@@ -12,9 +12,15 @@ You say what should be true in a test copy of your app. FlintAM finds a way in t
 
 We had said that this step is done when anyone can install it, and in our three sample services at least 95 of 100 goals come out right. Right is a way that works in the running service, or "I know no way" when there really is none within the steps FlintAM looked at. The [results](results.md#goals) have the numbers.
 
+## A memory that helps (January to March 2027)
+
+FlintAM remembers what it learned, but the [results](results.md#known-weaknesses) show that this doesn't help it in new games yet, and sometimes slows it down. We find out why before anything else.
+
+Done means: in new worlds, the FlintAM that remembers beats a new copy that remembers nothing.
+
 ## New inventions every day (March 2027)
 
-Left alone, FlintAM plays and invents every day, builds on what it invented before, and shows it on [flintam.com](https://flintam.com).
+Left alone, FlintAM invents every night, builds on what it invented before, and shows it on [flintam.com/play](https://flintam.com/play/). The nights began on January 1, 2027. On a night with no idea good enough, it shows nothing new.
 
 Done means: its inventions from every day of March are there to play, each with the rule FlintAM changed.
 
@@ -52,8 +58,8 @@ The older target for March stays on record: on a new blind test, FlintAM learns 
 
 The near-term work comes straight from what FlintAM can't do yet (see [known weaknesses](results.md#known-weaknesses)):
 
+- making what it remembers help from one game to the next, which comes first;
 - things that move on their own, such as guards that patrol (sentry);
 - effects at a distance, such as portals that move the player across the board, and an action that changes which barriers are solid (phase);
 - side-view worlds with gravity and ladders (ladder) and larger, busier levels (cavern);
-- making the concept library actually help from one game to the next;
 - inventing with levels built around the changed rule, so inventions get deeper.

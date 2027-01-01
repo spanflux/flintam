@@ -8,7 +8,7 @@ FlintAM lives inside the worlds you hand it. In a grid game, it sees the frames,
 
 When you give it a service to learn ([FlintAM finds out](docs/finds-out.md)), the service is its world. It makes only the calls your `flint.toml` allows, to that one service, runs the reset you set there before every try (the reset is yours, and FlintAM runs it as written: a `cmd:` reset runs that command on your machine), and stops at a call budget. It works only on local and test hosts unless you name another on the command line and type `yes`, and it never writes your tokens to a file. The [sandbox](docs/finds-out.md#the-sandbox) section lists every limit.
 
-Every new kind of world, such as a spreadsheet or a physics simulation, is added on purpose and keeps the same boundary.
+Every new kind of world, such as a simple world of physics, is added on purpose and keeps the same boundary.
 
 ## It rewrites its world, never itself
 

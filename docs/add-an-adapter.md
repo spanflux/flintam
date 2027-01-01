@@ -126,7 +126,7 @@ call unlock(door d) as user u
 
 ## Adapters nobody has written yet
 
-Spreadsheets and simulations would fit the same interface, and nobody is working on them now. A spreadsheet adapter would hold a sheet's input cells and output cells as records: a call sets input cells, and the outcome is the output cells read back; reset reloads the file. It needs one new thing in the rule language, arithmetic effects, so that a rule can say a cell is another cell times a rate. The simulation adapter would hold the settings and the measured outputs: a call is "run with these settings". Neither changes the interface above.
+Spreadsheets and simulations would fit the same interface. We don't plan them, so take them as examples of how an adapter would look. A spreadsheet adapter would hold a sheet's input cells and output cells as records: a call sets input cells, and the outcome is the output cells read back; reset reloads the file. It needs one new thing in the rule language, arithmetic effects, so that a rule can say a cell is another cell times a rate. The simulation adapter would hold the settings and the measured outputs: a call is "run with these settings". Neither changes the interface above.
 
 The HTTP adapter (`src/flint/adapters/http.py`) shows what a real adapter adds around the interface: the [sandbox](finds-out.md#the-sandbox), so it only acts where it is allowed to, and a configuration file for what the system's own description can't say. An adapter for any system that can change data should keep the same limits: a reset, an allow list, a budget, and no secrets written to files.
 
