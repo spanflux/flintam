@@ -114,7 +114,7 @@ FlintAM's grid world is also small on purpose. Its benchmark levels are at most 
 
 ## Language models
 
-We will compare FlintAM with a strong language model playing the same games, under the same rules, and publish the result here. The model plays with thinking on, keeps its own notes, sees the previous and the current grid and a record of its tries, and is told how tries are scored. Until then we make no claims either way.
+In 2026 the best language models learned to solve unfamiliar games: on ARC-AGI-3 they went from under 1% in March to nearly perfect scores in December ([ARC Prize 2026 results](https://arcprize.org/blog/arc-prize-2026-results-analysis)). We haven't run one on FlintAM's games, and we expect a strong one to do well on them. So we don't claim that FlintAM learns games better than a language model does.
 
 ## Software benchmark
 
