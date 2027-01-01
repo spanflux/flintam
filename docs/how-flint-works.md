@@ -57,7 +57,7 @@ Several systems learn the rules of games or small worlds from play. EMPA learns 
 
 Other systems invent games. Ludi evolved board games from rule sets and produced Yavalath, one of the first computer-designed games to be published commercially ([Browne, Evolutionary Game Design, 2011](https://doi.org/10.1007/978-1-4471-2179-4)). ANGELINA designs complete video games, rules and levels together ([Cook, 2017](https://arxiv.org/abs/1707.09661)). GAVEL generates new board games with a language model and evolution ([Todd et al., NeurIPS 2024](https://arxiv.org/abs/2407.09388)).
 
-As far as we found, these systems either learn rules or invent from rules people gave them. FlintAM does both in one loop: it invents by rewriting rules it learned itself, from its own play.
+One earlier system did both in another way. Conceptual Game Expansion ([Guzdial and Riedl, 2020](https://arxiv.org/abs/2002.09636)) learned the rules of existing games from gameplay video and made new games by combining and changing them. FlintAM learns by playing instead of watching, and it invents by rewriting rules it learned from its own play.
 
 ## What FlintAM is not
 
